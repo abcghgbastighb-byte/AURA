@@ -13,6 +13,7 @@ from typing import Any
 
 from flask import Flask, Response, abort, jsonify, render_template, request, send_file, stream_with_context
 
+import analysis
 import engine
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -25,6 +26,10 @@ JOBS: dict[str, dict[str, Any]] = {}
 JOBS_LOCK = threading.Lock()
 DOWNLOAD_SEMAPHORE = threading.Semaphore(2)
 JOB_MAX_AGE = 24 * 60 * 60
+
+MIX_JOBS: dict[str, dict[str, Any]] = {}
+MIX_LOCK = threading.Lock()
+MIX_MAX_AGE = 60 * 60
 
 
 def _now() -> float:
@@ -288,6 +293,98 @@ def api_file(job_id: str):
         conditional=True,
         max_age=0,
     )
+
+
+def _public_mix_job(job: dict[str, Any]) -> dict[str, Any]:
+    allowed = ("id", "status", "stage", "progress", "seed", "results", "checked", "message", "error")
+    return {key: job.get(key) for key in allowed if key in job}
+
+
+def _update_mix_job(job_id: str, **fields: Any) -> None:
+    with MIX_LOCK:
+        job = MIX_JOBS.get(job_id)
+        if job is None:
+            return
+        job.update(fields)
+
+
+def _run_mix_job(job_id: str, video_id: str) -> None:
+    try:
+        result = analysis.find_mixes(
+            video_id,
+            progress_cb=lambda payload: _update_mix_job(job_id, **payload),
+        )
+        _update_mix_job(
+            job_id,
+            status="done",
+            stage="Fertig!",
+            progress=100,
+            seed=result["seed"],
+            results=result["results"],
+            checked=result.get("checked", 0),
+            message=result.get("message"),
+        )
+    except engine.EngineError as exc:
+        log.warning("Mix job %s failed: %s", job_id, exc)
+        _update_mix_job(job_id, status="error", stage="Fehlgeschlagen", error=str(exc))
+    except Exception:
+        log.exception("Unexpected mix job failure: %s", job_id)
+        _update_mix_job(
+            job_id,
+            status="error",
+            stage="Fehlgeschlagen",
+            error="Die Analyse ist fehlgeschlagen. Bitte versuche es noch einmal.",
+        )
+
+
+@app.post("/api/analyze")
+def api_analyze():
+    data = request.get_json(silent=True) or {}
+    video_id = str(data.get("video_id") or "")
+    if not engine.VIDEO_ID_RE.match(video_id):
+        return jsonify({"error": "Ungültiger Treffer."}), 400
+    try:
+        record = analysis.analyze_video(video_id)
+    except engine.EngineError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(record)
+
+
+@app.post("/api/mix")
+def api_mix():
+    data = request.get_json(silent=True) or {}
+    video_id = str(data.get("video_id") or "")
+    if not engine.VIDEO_ID_RE.match(video_id):
+        return jsonify({"error": "Ungültiger Treffer."}), 400
+
+    cutoff = _now() - MIX_MAX_AGE
+    with MIX_LOCK:
+        for key in [jid for jid, job in MIX_JOBS.items() if job.get("created_at", 0) < cutoff]:
+            MIX_JOBS.pop(key, None)
+        job_id = uuid.uuid4().hex[:16]
+        MIX_JOBS[job_id] = {
+            "id": job_id,
+            "status": "queued",
+            "stage": "Analyse wird vorbereitet …",
+            "progress": 0,
+            "created_at": _now(),
+        }
+
+    worker = threading.Thread(target=_run_mix_job, args=(job_id, video_id), name=f"aura-mix-{job_id[:6]}", daemon=True)
+    worker.start()
+
+    with MIX_LOCK:
+        job = _public_mix_job(MIX_JOBS[job_id])
+    return jsonify(job), 202
+
+
+@app.get("/api/mix/<job_id>")
+def api_mix_job(job_id: str):
+    with MIX_LOCK:
+        job = MIX_JOBS.get(job_id)
+        if job is None:
+            return jsonify({"error": "Diese Analyse existiert nicht mehr."}), 404
+        return jsonify(_public_mix_job(job))
 
 
 if __name__ == "__main__":

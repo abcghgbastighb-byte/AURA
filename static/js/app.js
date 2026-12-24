@@ -51,6 +51,7 @@
     starting: false,
     dockHideTimer: null,
     previewLoading: false,
+    dj: {},
   };
 
   const $ = (id) => document.getElementById(id);
@@ -552,6 +553,237 @@
     const previewButton = $("preview-btn");
     if (previewButton) previewButton.addEventListener("click", togglePreview);
     updatePreviewButton();
+    renderDj(candidate);
+  }
+
+  /* ---------- DJ analysis ---------- */
+
+  const KEY_NAMES = { C: "C", "C#": "C#", D: "D", "D#": "D#", E: "E", F: "F", "F#": "F#", G: "G", "G#": "G#", A: "A", "A#": "A#", B: "B" };
+
+  function djFor(id) {
+    if (!state.dj[id]) {
+      state.dj[id] = {
+        analysis: null, analyzing: false, analyzeError: "",
+        mix: null, mixing: false, mixError: "", stage: "", progress: 0, jobId: null, pollTimer: null,
+      };
+    }
+    return state.dj[id];
+  }
+
+  function djKeyLabel(key) {
+    if (!key) return "–";
+    const name = key.name ? String(key.name) : "";
+    const tonic = KEY_NAMES[key.tonic] || key.tonic || "";
+    const mode = key.mode === "minor" ? "Moll" : key.mode === "major" ? "Dur" : "";
+    const plain = name || [tonic, mode].filter(Boolean).join(" ");
+    return plain || "–";
+  }
+
+  function updateDjView(id) {
+    const candidate = state.results[state.selectedIndex];
+    if (!candidate || candidate.id !== id) return;
+    renderDj(candidate);
+  }
+
+  function renderDj(candidate) {
+    const panel = $("dj-panel");
+    const body = $("dj-body");
+    if (!panel || !body || !candidate || !candidate.id) return;
+    const id = candidate.id;
+    const dj = djFor(id);
+    panel.hidden = false;
+
+    const analyzeBtn = $("dj-analyze-btn");
+    const mixBtn = $("dj-mix-btn");
+    if (analyzeBtn) {
+      analyzeBtn.disabled = dj.analyzing;
+      analyzeBtn.textContent = dj.analyzing ? "Analysiere …" : (dj.analysis ? "Neu analysieren" : "Analysieren");
+    }
+    if (mixBtn) {
+      mixBtn.disabled = dj.mixing || dj.analyzing;
+      mixBtn.textContent = dj.mixing ? "Suche Mix-Partner …" : "Mix-Vorschläge finden";
+    }
+
+    let html = "";
+
+    const a = dj.analysis;
+    if (a && a.analysis) {
+      const bpm = Math.round(Number(a.analysis.bpm) || 0);
+      const key = a.analysis.key || {};
+      const genre = a.genre || "Unbekannt";
+      const keyText = djKeyLabel(key);
+      const camelotText = key.camelot ? `Camelot ${key.camelot}` : "";
+      html += `
+        <div class="dj-stats">
+          <div class="dj-stat">
+            <span class="dj-stat__label">BPM</span>
+            <b class="dj-stat__value">${bpm || "–"}</b>
+            <span class="dj-stat__hint">Schläge pro Minute</span>
+          </div>
+          <div class="dj-stat">
+            <span class="dj-stat__label">Tonart</span>
+            <b class="dj-stat__value">${escapeHtml(key.camelot || "–")}</b>
+            <span class="dj-stat__hint">${escapeHtml(keyText)}${camelotText ? " · " + escapeHtml(camelotText) : ""}</span>
+          </div>
+          <div class="dj-stat">
+            <span class="dj-stat__label">Genre</span>
+            <b class="dj-stat__value dj-stat__value--sm">${escapeHtml(genre)}</b>
+            <span class="dj-stat__hint">aus Titel und Tags geschätzt</span>
+          </div>
+        </div>
+      `;
+    } else if (dj.analyzing) {
+      html += `<p class="dj-status"><span class="mini-spinner" aria-hidden="true"></span>Song wird analysiert. Das dauert ein paar Sekunden …</p>`;
+    } else if (dj.analyzeError) {
+      html += `<p class="dj-status dj-status--error">${escapeHtml(dj.analyzeError)}</p>`;
+    } else {
+      html += `<p class="dj-status">Noch nicht analysiert. Mit „Analysieren“ bekommst du BPM, Tonart (Camelot) und Genre.</p>`;
+    }
+
+    if (dj.mixing) {
+      const pct = Math.max(0, Math.min(100, Number(dj.progress) || 0));
+      html += `
+        <div class="dj-progress">
+          <div class="dj-progress__head"><span>${escapeHtml(dj.stage || "Suche ähnliche Songs …")}</span><b>${Math.round(pct)} %</b></div>
+          <div class="dj-progress__track"><span style="width:${pct}%"></span></div>
+        </div>
+      `;
+    } else if (dj.mixError) {
+      html += `<p class="dj-status dj-status--error">${escapeHtml(dj.mixError)}</p>`;
+    }
+
+    if (dj.mix && !dj.mixing) {
+      const results = dj.mix.results || [];
+      const seedKey = dj.mix.seed && dj.mix.seed.analysis && dj.mix.seed.analysis.key ? dj.mix.seed.analysis.key.camelot : "";
+      if (!results.length) {
+        html += `<p class="dj-status">${escapeHtml(dj.mix.message || "Keine passenden Songs für einen Mix gefunden.")}</p>`;
+      } else {
+        html += `<div class="dj-mix-head"><h4>Passt gut dazu${seedKey ? ` (Ausgangs-Tonart ${escapeHtml(seedKey)})` : ""}</h4><span>${results.length} ${results.length === 1 ? "Vorschlag" : "Vorschläge"}</span></div>`;
+        html += `<div class="dj-mix-grid">`;
+        results.forEach((item, index) => {
+          const key = item.key || {};
+          const bpm = Math.round(Number(item.bpm) || 0);
+          const reasons = (item.mix && item.mix.reasons) || [];
+          html += `
+            <article class="dj-mix-card">
+              <div class="dj-mix-card__media">
+                <img src="${escapeHtml(item.thumbnail)}" alt="Cover von ${escapeHtml(displayTrack(item))}" loading="lazy" onerror="this.classList.add('is-broken')">
+                <span class="dj-mix-card__score" title="Mix-Passung"><b>${Number(item.mix && item.mix.score) || 0}</b><small>Punkte</small></span>
+              </div>
+              <div class="dj-mix-card__body">
+                <b class="dj-mix-card__title">${escapeHtml(displayTrack(item))}</b>
+                <span class="dj-mix-card__artist">${escapeHtml(displayArtist(item))}</span>
+                <div class="dj-mix-card__tags">
+                  <span class="badge">${bpm || "–"} BPM</span>
+                  <span class="badge badge--accent">${escapeHtml(key.camelot || "–")}${key.name ? " · " + escapeHtml(djKeyLabel(key)) : ""}</span>
+                  ${item.genre ? `<span class="badge">${escapeHtml(item.genre)}</span>` : ""}
+                </div>
+                ${reasons.length ? `<p class="dj-mix-card__why">${escapeHtml(reasons.join(" · "))}</p>` : ""}
+                <button class="btn btn--primary dj-load-btn" type="button" data-dj-load="${index}">Als MP3 laden${icons.download}</button>
+              </div>
+            </article>
+          `;
+        });
+        html += `</div>`;
+      }
+    }
+
+    body.innerHTML = html;
+
+    if (analyzeBtn) analyzeBtn.onclick = () => runAnalyze(id);
+    if (mixBtn) mixBtn.onclick = () => runMix(id);
+    body.querySelectorAll("[data-dj-load]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const item = (djFor(id).mix && djFor(id).mix.results) || [];
+        const pick = item[Number(button.dataset.djLoad)];
+        if (!pick) return;
+        startDownload({ candidate: pick, format: "mp3", quality: 320 });
+      });
+    });
+  }
+
+  async function runAnalyze(id) {
+    const dj = djFor(id);
+    if (dj.analyzing) return;
+    dj.analyzing = true;
+    dj.analyzeError = "";
+    updateDjView(id);
+    try {
+      const response = await fetch("/api/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ video_id: id }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Die Analyse ist fehlgeschlagen.");
+      dj.analysis = data;
+    } catch (error) {
+      dj.analyzeError = (error && error.message) || "Die Analyse ist fehlgeschlagen.";
+    } finally {
+      dj.analyzing = false;
+      updateDjView(id);
+    }
+  }
+
+  async function runMix(id) {
+    const dj = djFor(id);
+    if (dj.mixing) return;
+    if (dj.pollTimer) { window.clearTimeout(dj.pollTimer); dj.pollTimer = null; }
+    dj.mixing = true;
+    dj.mixError = "";
+    dj.mix = null;
+    dj.stage = "Analyse wird vorbereitet …";
+    dj.progress = 0;
+    dj.jobId = null;
+    updateDjView(id);
+    try {
+      const response = await fetch("/api/mix", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ video_id: id }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.id) throw new Error(data.error || "Die Mix-Suche konnte nicht gestartet werden.");
+      const jobId = data.id;
+      dj.jobId = jobId;
+      dj.stage = data.stage || dj.stage;
+      dj.progress = Number(data.progress) || 0;
+      updateDjView(id);
+      pollMix(id, jobId);
+    } catch (error) {
+      dj.mixing = false;
+      dj.mixError = (error && error.message) || "Die Mix-Suche konnte nicht gestartet werden.";
+      updateDjView(id);
+    }
+  }
+
+  async function pollMix(id, jobId) {
+    const dj = djFor(id);
+    if (dj.jobId !== jobId) return;
+    try {
+      const response = await fetch(`/api/mix/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+      const data = await response.json().catch(() => ({}));
+      if (dj.jobId !== jobId) return;
+      if (!response.ok) throw new Error(data.error || "Die Analyse ist fehlgeschlagen.");
+      dj.stage = data.stage || dj.stage;
+      dj.progress = Number(data.progress) || dj.progress;
+      if (data.status === "done") {
+        dj.mixing = false;
+        dj.mix = data;
+        dj.jobId = null;
+        updateDjView(id);
+        return;
+      }
+      if (data.status === "error") throw new Error(data.error || "Die Analyse ist fehlgeschlagen.");
+      updateDjView(id);
+      dj.pollTimer = window.setTimeout(() => pollMix(id, jobId), 1200);
+    } catch (error) {
+      if (dj.jobId !== jobId) return;
+      dj.mixing = false;
+      dj.jobId = null;
+      dj.mixError = (error && error.message) || "Die Analyse ist fehlgeschlagen.";
+      updateDjView(id);
+    }
   }
 
   function renderAlternatives() {

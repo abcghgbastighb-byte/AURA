@@ -28,6 +28,8 @@ Voraussetzungen: Python 3.10 oder neuer und eine Internetverbindung. FFmpeg komm
 - Vorschau-Player in der Download-Leiste
 - Hörprobe direkt in der Trefferkarte, vor dem Download
 - Automatische Wiederholung, falls YouTube einen Download kurzzeitig blockiert
+- DJ-Analyse: BPM (Tempo), Tonart in Camelot-Schreibweise (z. B. 12A, 4B) und Genre-Schätzung
+- Mix-Vorschläge: ähnliche Songs mit passender Tonart und ähnlichem Tempo, inklusive Begründung und Direkt-Download
 
 ## Cookies (wenn YouTube blockiert)
 
@@ -62,4 +64,5 @@ WAV und FLAC verpacken die Quelle verlustfrei. „Original“ behält die Quelle
 - Python + Flask (Webserver und Oberfläche)
 - yt-dlp (Suche und Audioquelle)
 - FFmpeg über `imageio-ffmpeg` (Umwandlung und Cover)
+- NumPy (BPM- und Tonart-Analyse)
 - Vanilla HTML, CSS und JavaScript (kein Build-Schritt)
