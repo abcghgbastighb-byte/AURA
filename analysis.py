@@ -27,6 +27,8 @@ import engine
 log = logging.getLogger("aura.analysis")
 
 SAMPLE_RATE = 22050
+# Bump when the analysis algorithms change, so old cached results are recalculated.
+ANALYSIS_VERSION = 2
 
 # Camelot wheel: number -> tonic pitch class for major ("B") and minor ("A") keys.
 MAJOR_CAMELOT = {0: 8, 1: 3, 2: 10, 3: 5, 4: 12, 5: 7, 6: 2, 7: 9, 8: 4, 9: 11, 10: 6, 11: 1}
@@ -161,69 +163,70 @@ def _read_pcm(path: Path, max_seconds: float = 210.0) -> "np.ndarray":
     return np.frombuffer(process.stdout, dtype=np.int16).astype(np.float32) / 32768.0
 
 
-def detect_bpm(samples: "np.ndarray", sr: int = SAMPLE_RATE) -> tuple[float, float]:
-    """Estimate tempo from the spectral flux with autocorrelation. Returns (bpm, confidence)."""
-    hop, n_fft = 512, 1024
-    if len(samples) < n_fft * 16:
-        raise engine.EngineError("Der Titel ist zu kurz für eine Tempo-Analyse.")
+def _onset_envelope(samples: "np.ndarray", sr: int = SAMPLE_RATE, hop: int = 512, n_fft: int = 2048, n_bands: int = 64) -> tuple["np.ndarray", float]:
+    """Onset strength from a log-spaced filter bank (mel-like) and log spectral flux."""
     frames = np.lib.stride_tricks.sliding_window_view(samples, n_fft)[::hop]
     if len(frames) > 9000:
         frames = frames[:9000]
     window = np.hanning(n_fft).astype(np.float32)
-    mag = np.abs(np.fft.rfft(frames * window, axis=1))
-    logmag = np.log1p(10.0 * mag)
-    flux = np.maximum(np.diff(logmag, axis=0), 0.0).sum(axis=1)
-    flux = flux - flux.mean()
-    if not np.any(flux):
+    mag = np.abs(np.fft.rfft(frames * window, axis=1)).astype(np.float32)
+    freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
+    edges = np.geomspace(30.0, min(10000.0, sr / 2.0 - 100.0), n_bands + 2)
+    bank = np.zeros((len(freqs), n_bands), dtype=np.float32)
+    for b in range(n_bands):
+        lo, mid, hi = edges[b], edges[b + 1], edges[b + 2]
+        up = (freqs - lo) / max(mid - lo, 1e-6)
+        down = (hi - freqs) / max(hi - mid, 1e-6)
+        bank[:, b] = np.maximum(0.0, np.minimum(up, down))
+    bands = mag @ bank
+    logbands = np.log1p(50.0 * bands)
+    diff = np.diff(logbands, axis=0)
+    diff[diff < 0] = 0.0
+    onset = diff.sum(axis=1).astype(np.float64)
+    onset -= onset.mean()
+    std = onset.std()
+    if std > 0:
+        onset /= std
+    return onset, sr / hop
+
+
+def detect_bpm(samples: "np.ndarray", sr: int = SAMPLE_RATE) -> tuple[float, float]:
+    """Estimate tempo from the onset autocorrelation with a harmonic comb and a tempo prior."""
+    if len(samples) < 2048 * 16:
+        raise engine.EngineError("Der Titel ist zu kurz für eine Tempo-Analyse.")
+    onset, fps = _onset_envelope(samples, sr)
+    if not np.any(onset):
         raise engine.EngineError("Im Titel wurde kein Rhythmus gefunden.")
-    size = 1 << int(np.ceil(np.log2(2 * len(flux))))
-    spectrum = np.fft.rfft(flux, size)
-    acf = np.fft.irfft(spectrum * np.conj(spectrum), size)[: len(flux)]
+    size = 1 << int(np.ceil(np.log2(2 * len(onset))))
+    spectrum = np.fft.rfft(onset, size)
+    acf = np.fft.irfft(spectrum * np.conj(spectrum), size)[: len(onset)]
     if acf[0] <= 0:
         raise engine.EngineError("Im Titel wurde kein Rhythmus gefunden.")
-    fps = sr / hop
-    lo = max(2, int(np.floor(60.0 * fps / 200.0)))
-    hi = min(len(acf) - 2, int(np.ceil(60.0 * fps / 60.0)))
-    if hi <= lo:
-        raise engine.EngineError("Der Titel ist zu kurz für eine Tempo-Analyse.")
-    lags = np.arange(lo, hi + 1)
-    bpms = 60.0 * fps / lags
-    norm = acf[lo : hi + 1] / acf[0]
+    acf = acf / acf[0]
+
+    # Score every tempo on a fine grid: the beat period and its 2x, 3x and 4x multiples
+    # must all line up in the autocorrelation (this avoids the common 3:2 and 2:1 errors).
+    bpms = np.arange(55.0, 205.0, 0.05)
+    periods = 60.0 * fps / bpms
+    lags = np.arange(len(acf), dtype=np.float64)
+    score = np.zeros_like(bpms)
+    for multiple, weight in ((1.0, 1.0), (2.0, 0.5), (3.0, 0.33), (4.0, 0.25)):
+        score += weight * np.interp(multiple * periods, lags, acf, left=0.0, right=0.0)
     prior = np.exp(-0.5 * (np.log2(bpms / 120.0) / 0.9) ** 2)
-    score = norm * prior
-    index = int(np.argmax(score))
-    lag = float(lags[index])
-    if 0 < index < len(lags) - 1:
-        y0, y1, y2 = float(norm[index - 1]), float(norm[index]), float(norm[index + 1])
-        denom = y0 - 2.0 * y1 + y2
-        if abs(denom) > 1e-12:
-            lag += 0.5 * (y0 - y2) / denom
-    bpm = 60.0 * fps / lag if lag > 0 else 0.0
-    while bpm and bpm < 70.0:
+    weighted = score * prior
+    best = int(np.argmax(weighted))
+    bpm = float(bpms[best])
+    confidence = float(max(0.0, min(1.0, float(score[best]) * 1.5)))
+    # Common DJ range: fold half/double tempo into 90-180 BPM.
+    while bpm < 90.0:
         bpm *= 2.0
     while bpm > 180.0:
         bpm /= 2.0
-    # Prefer the double tempo when the beat is clearly there too (half-time tracks).
-    peak_index = int(round(float(lags[index])))
-    double_lag = float(lags[index]) / 2.0
-    double_index = int(round(double_lag))
-    if (
-        bpm * 2.0 <= 180.0
-        and 1 <= double_index < len(acf) - 1
-        and acf[peak_index] > 0
-        and acf[double_index] >= 0.6 * acf[peak_index]
-    ):
-        y0, y1, y2 = float(acf[double_index - 1]), float(acf[double_index]), float(acf[double_index + 1])
-        denom = y0 - 2.0 * y1 + y2
-        refined = double_lag + (0.5 * (y0 - y2) / denom if abs(denom) > 1e-12 else 0.0)
-        if refined > 0:
-            bpm = 60.0 * fps / refined
-    confidence = float(max(0.0, min(1.0, norm[index] * 8.0)))
     return round(bpm, 1), round(confidence, 2)
 
 
 def detect_key(samples: "np.ndarray", sr: int = SAMPLE_RATE) -> dict[str, Any]:
-    """Estimate the musical key from a chromagram and Krumhansl-Kessler profiles."""
+    """Estimate the musical key from a chromagram and the Krumhansl-Kessler profiles."""
     n_fft, hop = 8192, 4096
     if len(samples) < n_fft * 2:
         raise engine.EngineError("Der Titel ist zu kurz für eine Tonart-Analyse.")
@@ -241,17 +244,14 @@ def detect_key(samples: "np.ndarray", sr: int = SAMPLE_RATE) -> dict[str, Any]:
         raise engine.EngineError("Die Tonart konnte nicht bestimmt werden.")
     chroma = chroma / chroma.sum()
 
-    def correlate(profiles: list[list[float]], shift: int) -> float:
-        values = []
-        for profile in profiles:
-            rotated = np.roll(np.asarray(profile, dtype=np.float64), shift)
-            values.append(float(np.corrcoef(chroma, rotated)[0, 1]))
-        return sum(values) / len(values)
+    def correlate(profile: list[float], shift: int) -> float:
+        rotated = np.roll(np.asarray(profile, dtype=np.float64), shift)
+        return float(np.corrcoef(chroma, rotated)[0, 1])
 
     candidates: list[tuple[float, int, str]] = []
     for tonic in range(12):
-        candidates.append((correlate(MAJOR_PROFILES, tonic), tonic, "dur"))
-        candidates.append((correlate(MINOR_PROFILES, tonic), tonic, "moll"))
+        candidates.append((correlate(MAJOR_PROFILES[0], tonic), tonic, "dur"))
+        candidates.append((correlate(MINOR_PROFILES[0], tonic), tonic, "moll"))
     candidates.sort(key=lambda item: item[0], reverse=True)
     best_corr, tonic, mode = candidates[0]
     second = candidates[1][0] if len(candidates) > 1 else 0.0
@@ -361,7 +361,7 @@ def analyze_video(video_id: str) -> dict[str, Any]:
     if not engine.VIDEO_ID_RE.match(video_id):
         raise engine.EngineError("Ungültiger Treffer.")
     cached = _cache_get(video_id)
-    if cached and cached.get("analysis"):
+    if cached and cached.get("analysis") and cached.get("v") == ANALYSIS_VERSION:
         return cached
 
     info, path, workdir = _download_for_analysis(video_id)
@@ -382,6 +382,7 @@ def analyze_video(video_id: str) -> dict[str, Any]:
             "views": int(info["view_count"]) if isinstance(info.get("view_count"), (int, float)) else None,
             "genre": _estimate_genre(info),
             "analysis": analysis,
+            "v": ANALYSIS_VERSION,
         }
         _cache_put(video_id, record)
         return record
@@ -413,20 +414,25 @@ def _tempo_match(seed_bpm: float, other_bpm: float) -> tuple[int, float, str | N
     """Compare tempi, including half/double time. Returns (score, diff_percent, note)."""
     if not seed_bpm or not other_bpm:
         return 0, 100.0, None
-    options = [(other_bpm, None), (other_bpm * 2.0, "halbes Tempo (doppelt zählen)"), (other_bpm / 2.0, "doppeltes Tempo (halbe Zeit)")]
+    options = [(other_bpm, 1.0, None), (other_bpm * 2.0, 2.0, "halbes Tempo (doppelt zählen)"), (other_bpm / 2.0, 0.5, "doppeltes Tempo (halbe Zeit)")]
     best = min(options, key=lambda item: abs(item[0] - seed_bpm))
     diff = abs(best[0] - seed_bpm) / seed_bpm * 100.0
-    if diff <= 2.0:
+    # Half/double-time mixing only works when both tempi are really close.
+    if best[1] != 1.0 and diff > 4.0:
+        return 0, round(diff, 1), None
+    if diff <= 1.0:
         score = 30
+    elif diff <= 2.0:
+        score = 26
     elif diff <= 4.0:
-        score = 24
+        score = 20
     elif diff <= 6.0:
-        score = 18
-    elif diff <= 10.0:
-        score = 10
+        score = 12
+    elif diff <= 8.0:
+        score = 6
     else:
         score = 0
-    return score, round(diff, 1), best[1]
+    return score, round(diff, 1), best[2]
 
 
 def _mix_score(seed: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any] | None:
@@ -436,12 +442,13 @@ def _mix_score(seed: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any
         return None
     harmonic_score, harmonic_note = _harmonic_match(seed_an["key"], cand_an["key"])
     tempo_score, diff, tempo_note = _tempo_match(seed_an["bpm"], cand_an["bpm"])
-    # Keep a track when the key fits nicely (DJ can beatmatch or nudge the tempo),
-    # or when the tempo is close even if the key differs.
-    if harmonic_score <= 0 and tempo_score <= 0:
+    # A DJ can beatmatch up to about 8 % tempo difference. Without a harmonic match,
+    # the tempo must be almost identical, otherwise the mix sounds wrong.
+    if diff > 8.0:
         return None
-    if diff > 25.0:
-        return None
+    if harmonic_score <= 0:
+        if tempo_score <= 0 or diff > 2.0:
+            return None
     reasons: list[str] = []
     if harmonic_note:
         reasons.append(harmonic_note)
@@ -449,10 +456,8 @@ def _mix_score(seed: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any
         reasons.append(tempo_note[0].upper() + tempo_note[1:])
     elif tempo_score > 0:
         reasons.append(f"Tempo passt ({diff} % Unterschied)")
-    elif diff <= 12.0:
-        reasons.append(f"Tempo ähnlich ({diff} % Unterschied)")
     else:
-        reasons.append(f"Tempo lässt sich anpassen ({diff} % Unterschied)")
+        reasons.append(f"Tempo nah dran ({diff} % Unterschied, per Pitch anpassen)")
     genre_score = 0
     if seed.get("genre") and candidate.get("genre") and seed["genre"] == candidate["genre"]:
         genre_score = 8
@@ -485,7 +490,7 @@ def _related_entries(video_id: str, limit: int = 25) -> list[dict[str, Any]]:
     return [entry for entry in entries if isinstance(entry, dict) and entry.get("id")]
 
 
-def _pick_mix_candidates(entries: list[dict[str, Any]], seed_id: str, limit: int = 14) -> list[dict[str, Any]]:
+def _pick_mix_candidates(entries: list[dict[str, Any]], seed_id: str, limit: int = 16) -> list[dict[str, Any]]:
     picked: list[dict[str, Any]] = []
     seen: set[str] = {seed_id}
     for entry in entries:
@@ -520,6 +525,8 @@ def find_mixes(video_id: str, progress_cb: Callable[[dict[str, Any]], None] | No
 
     emit("Analysiere deinen Song (BPM und Tonart) …", 5)
     seed = analyze_video(video_id)
+    if not seed.get("analysis"):
+        raise engine.EngineError("Dein Song konnte nicht analysiert werden.")
     emit("Suche ähnliche Songs …", 15)
     entries = _related_entries(video_id)
     candidates = _pick_mix_candidates(entries, video_id)
