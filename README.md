@@ -31,6 +31,7 @@ Voraussetzungen: Python 3.10 oder neuer und eine Internetverbindung. FFmpeg komm
 - DJ-Analyse: BPM (Tempo), Tonart in Camelot-Schreibweise (z. B. 12A, 4B) und Genre-Schätzung
 - Mix-Vorschläge: ähnliche Songs mit passender Tonart und ähnlichem Tempo, inklusive Begründung und Direkt-Download in jedem Format
 - Eigene Seite pro Song unter `/song/<video_id>`: Cover oder Titel mit der mittleren Maustaste anklicken und der Song öffnet sich in einem neuen Tab (mit Analyse, Mix-Vorschlägen und Format-Auswahl)
+- Mix-Playlist: Ausgehend von einem Song eine Playlist mit wählbarer Länge (2–25 Lieder) bauen, bei der jedes Lied harmonisch und vom Tempo her zum vorherigen passt. Die ganze Playlist lässt sich in einem Format als ZIP herunterladen (inklusive `Playlist.m3u`).
 
 ## Cookies (wenn YouTube blockiert)
 

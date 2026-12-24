@@ -79,6 +79,9 @@
     formats: {},
     downloads: [],
     dlSeq: 0,
+    playlist: null, playlistBuilding: false, playlistError: "", playlistStage: "", playlistProgress: 0,
+    playlistJobId: null, playlistTimer: null, playlistCount: 10, playlistFormat: DEFAULT_FORMAT,
+    playlistDl: null, playlistDlRunning: false, playlistDlJobId: null, playlistDlTimer: null,
   };
 
   /* ---------- Head ---------- */
@@ -361,12 +364,275 @@
     }
   }
 
+  /* ---------- Mix playlist ---------- */
+
+  const PLAYLIST_MAX = 25;
+
+  function playlistTransitionHtml(item) {
+    if (!item || !item.mix) return "";
+    const reasons = item.mix.reasons || [];
+    const score = Number(item.mix.score) || 0;
+    const text = reasons.length ? `${reasons.join(" · ")} · ${score} Punkte` : `${score} Punkte`;
+    return `<p class="pl-item__transition">↳ Übergang: ${escapeHtml(text)}</p>`;
+  }
+
+  function renderPlaylist() {
+    const body = $("song-playlist-body");
+    const buildBtn = $("song-playlist-btn");
+    const countInput = $("song-playlist-count");
+    if (!body) return;
+    if (countInput && document.activeElement !== countInput) countInput.value = String(state.playlistCount || 10);
+    if (buildBtn) {
+      buildBtn.disabled = state.playlistBuilding;
+      buildBtn.textContent = state.playlistBuilding ? "Baue Playlist …" : "Playlist erstellen";
+    }
+
+    let html = "";
+    if (state.playlistBuilding) {
+      const pct = Math.max(0, Math.min(100, Number(state.playlistProgress) || 0));
+      html += `
+        <div class="dj-progress">
+          <div class="dj-progress__head"><span>${escapeHtml(state.playlistStage || "Playlist wird gesucht …")}</span><b>${Math.round(pct)} %</b></div>
+          <div class="dj-progress__track"><span style="width:${pct}%"></span></div>
+        </div>
+      `;
+    } else if (state.playlistError) {
+      html += `<p class="dj-status dj-status--error">${escapeHtml(state.playlistError)}</p>`;
+    }
+
+    if (state.playlist && !state.playlistBuilding) {
+      const items = state.playlist.items || [];
+      const firstKey = items[0] && items[0].key && items[0].key.camelot ? items[0].key.camelot : "";
+      const last = items[items.length - 1];
+      const lastKey = last && last.key && last.key.camelot ? last.key.camelot : "";
+      if (items.length) {
+        const route = firstKey && lastKey ? ` · ${escapeHtml(firstKey)} → ${escapeHtml(lastKey)}` : "";
+        html += `
+          <div class="pl-summary">
+            <h4>${items.length} ${items.length === 1 ? "Lied" : "Lieder"} in Mix-Reihenfolge${route}</h4>
+            <span>Jedes Lied passt zum vorherigen</span>
+          </div>
+        `;
+        if (state.playlist.message) html += `<p class="pl-note">${escapeHtml(state.playlist.message)}</p>`;
+        html += `<ol class="pl-list">`;
+        items.forEach((item, index) => {
+          const key = item.key || {};
+          const bpm = Math.round(Number(item.bpm) || 0);
+          const songUrl = `/song/${encodeURIComponent(item.id)}`;
+          html += `
+            <li class="pl-item">
+              <span class="pl-item__num">${index + 1}</span>
+              <a class="pl-item__cover" href="${songUrl}" target="_blank" rel="noopener" title="In neuem Tab öffnen" aria-label="${escapeHtml(trackOf(item))} in neuem Tab öffnen">
+                <img src="${escapeHtml(item.thumbnail)}" alt="Cover von ${escapeHtml(trackOf(item))}" loading="lazy" onerror="this.classList.add('is-broken')">
+              </a>
+              <div class="pl-item__info">
+                <a class="pl-item__title" href="${songUrl}" target="_blank" rel="noopener">${escapeHtml(trackOf(item))}</a>
+                <span class="pl-item__artist">${escapeHtml(artistOf(item))}</span>
+                <div class="pl-item__tags">
+                  <span class="badge">${bpm || "–"} BPM</span>
+                  <span class="badge badge--accent">${escapeHtml(key.camelot || "–")}${key.name ? " · " + escapeHtml(keyLabel(key)) : ""}</span>
+                  ${item.genre ? `<span class="badge">${escapeHtml(item.genre)}</span>` : ""}
+                </div>
+                ${playlistTransitionHtml(item)}
+              </div>
+            </li>
+          `;
+        });
+        html += `</ol>`;
+        html += `
+          <div class="pl-actions">
+            <select class="dj-select" id="song-playlist-format" aria-label="Format für die Playlist wählen">${fmtOptions(state.playlistFormat || DEFAULT_FORMAT)}</select>
+            <button class="btn btn--primary dj__mix-btn" id="song-playlist-download-btn" type="button"${state.playlistDlRunning ? " disabled" : ""}>${ICON_DOWNLOAD}Playlist herunterladen (${items.length} ${items.length === 1 ? "Lied" : "Lieder"})</button>
+          </div>
+        `;
+        const dl = state.playlistDl;
+        if (dl) {
+          if (dl.status === "done") {
+            html += `
+              <div class="pl-download">
+                <div class="pl-download__row">
+                  <span class="dj-status">Fertig: ${escapeHtml(dl.fileName || "AURA Playlist.zip")}</span>
+                  <a class="ghost-btn dl-save" href="${escapeHtml(dl.url)}" download>Nochmal speichern</a>
+                </div>
+              </div>
+            `;
+          } else if (dl.status === "error") {
+            html += `<div class="pl-download"><span class="dj-status dj-status--error">${escapeHtml(dl.error || "Der Playlist-Download ist fehlgeschlagen.")}</span></div>`;
+          } else {
+            const pct = Math.max(0, Math.min(100, Number(dl.progress) || 0));
+            html += `
+              <div class="pl-download">
+                <div class="pl-download__row"><span class="dj-status">${escapeHtml(dl.stage || "Playlist wird geladen …")}</span><b>${Math.round(pct)} %</b></div>
+                <div class="dj-progress"><div class="dj-progress__track"><span style="width:${pct}%"></span></div></div>
+              </div>
+            `;
+          }
+        }
+        html += `<p class="dj-hint">Der Download enthält alle Lieder als ZIP in der Reihenfolge dieser Playlist, plus eine Playlist.m3u.</p>`;
+      } else {
+        html += `<p class="dj-status">${escapeHtml(state.playlist.message || "Keine passende Playlist gefunden.")}</p>`;
+      }
+    } else if (!state.playlistBuilding) {
+      html += `<p class="dj-status">Wähle eine Anzahl und erstelle eine Playlist: jedes Lied passt harmonisch und vom Tempo her zum vorherigen. Am Ende lädst du alle Lieder zusammen in deinem Format herunter.</p>`;
+    }
+
+    body.innerHTML = html;
+
+    if (buildBtn) buildBtn.onclick = runPlaylist;
+    if (countInput) {
+      countInput.onchange = () => {
+        const value = Math.round(Number(countInput.value) || state.playlistCount || 10);
+        state.playlistCount = Math.max(2, Math.min(PLAYLIST_MAX, value));
+        countInput.value = String(state.playlistCount);
+      };
+    }
+    const formatSelect = $("song-playlist-format");
+    if (formatSelect) formatSelect.onchange = () => { state.playlistFormat = formatSelect.value; };
+    const downloadBtn = $("song-playlist-download-btn");
+    if (downloadBtn) downloadBtn.onclick = startPlaylistDownload;
+  }
+
+  async function runPlaylist() {
+    if (state.playlistBuilding) return;
+    if (state.playlistTimer) { window.clearTimeout(state.playlistTimer); state.playlistTimer = null; }
+    const countInput = $("song-playlist-count");
+    let count = Number(state.playlistCount) || 10;
+    if (countInput) count = Number(countInput.value) || count;
+    count = Math.max(2, Math.min(PLAYLIST_MAX, Math.round(count)));
+    state.playlistCount = count;
+    state.playlistBuilding = true;
+    state.playlistError = "";
+    state.playlist = null;
+    state.playlistDl = null;
+    state.playlistStage = "Playlist wird vorbereitet …";
+    state.playlistProgress = 0;
+    state.playlistJobId = null;
+    renderPlaylist();
+    try {
+      const response = await fetch("/api/playlist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ video_id: videoId, count }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.id) throw new Error(data.error || "Die Playlist konnte nicht gestartet werden.");
+      state.playlistJobId = data.id;
+      state.playlistStage = data.stage || state.playlistStage;
+      state.playlistProgress = Number(data.progress) || 0;
+      renderPlaylist();
+      pollPlaylist(data.id);
+    } catch (error) {
+      state.playlistBuilding = false;
+      state.playlistError = (error && error.message) || "Die Playlist konnte nicht gestartet werden.";
+      renderPlaylist();
+    }
+  }
+
+  async function pollPlaylist(jobId) {
+    if (state.playlistJobId !== jobId) return;
+    try {
+      const response = await fetch(`/api/playlist/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+      const data = await response.json().catch(() => ({}));
+      if (state.playlistJobId !== jobId) return;
+      if (!response.ok) throw new Error(data.error || "Die Playlist konnte nicht erstellt werden.");
+      state.playlistStage = data.stage || state.playlistStage;
+      state.playlistProgress = Number(data.progress) || state.playlistProgress;
+      if (data.status === "done") {
+        state.playlistBuilding = false;
+        state.playlist = data;
+        state.playlistJobId = null;
+        renderPlaylist();
+        return;
+      }
+      if (data.status === "error") throw new Error(data.error || "Die Playlist konnte nicht erstellt werden.");
+      renderPlaylist();
+      state.playlistTimer = window.setTimeout(() => pollPlaylist(jobId), 1200);
+    } catch (error) {
+      if (state.playlistJobId !== jobId) return;
+      state.playlistBuilding = false;
+      state.playlistJobId = null;
+      state.playlistError = (error && error.message) || "Die Playlist konnte nicht erstellt werden.";
+      renderPlaylist();
+    }
+  }
+
+  async function startPlaylistDownload() {
+    const items = (state.playlist && state.playlist.items) || [];
+    if (!items.length || state.playlistDlRunning) return;
+    const choice = FORMATS.find((item) => item.value === (state.playlistFormat || DEFAULT_FORMAT)) || FORMATS[0];
+    const seedTrack = items[0] ? trackOf(items[0]) : "AURA";
+    state.playlistDlRunning = true;
+    state.playlistDl = { status: "queued", stage: "Playlist-Download wird vorbereitet …", progress: 0, url: "", fileName: "", error: "" };
+    state.playlistDlJobId = null;
+    renderPlaylist();
+    try {
+      const response = await fetch("/api/playlist/download", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({
+          video_ids: items.map((item) => item.id),
+          format: choice.format,
+          quality: choice.quality,
+          name: `AURA Playlist - ${seedTrack}`,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.id) throw new Error(data.error || "Der Playlist-Download konnte nicht gestartet werden.");
+      state.playlistDlJobId = data.id;
+      state.playlistDl.stage = data.stage || state.playlistDl.stage;
+      renderPlaylist();
+      pollPlaylistDownload(data.id);
+    } catch (error) {
+      state.playlistDlRunning = false;
+      state.playlistDl = { status: "error", error: (error && error.message) || "Der Playlist-Download konnte nicht gestartet werden." };
+      renderPlaylist();
+    }
+  }
+
+  async function pollPlaylistDownload(jobId) {
+    if (state.playlistDlJobId !== jobId) return;
+    try {
+      const response = await fetch(`/api/playlist/download/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+      const data = await response.json().catch(() => ({}));
+      if (state.playlistDlJobId !== jobId) return;
+      if (!response.ok) throw new Error(data.error || "Der Playlist-Download ist fehlgeschlagen.");
+      if (data.status === "done") {
+        state.playlistDlRunning = false;
+        state.playlistDlJobId = null;
+        state.playlistDl = {
+          status: "done",
+          url: data.download_url || "",
+          fileName: data.file_name || "AURA Playlist.zip",
+        };
+        renderPlaylist();
+        if (data.download_url) triggerSave(data.download_url, data.file_name || "AURA Playlist.zip");
+        return;
+      }
+      if (data.status === "error") throw new Error(data.error || "Der Playlist-Download ist fehlgeschlagen.");
+      state.playlistDl = {
+        status: data.status || "running",
+        stage: data.stage || state.playlistDl.stage,
+        progress: Number(data.progress) || 0,
+        url: "", fileName: "", error: "",
+      };
+      renderPlaylist();
+      state.playlistDlTimer = window.setTimeout(() => pollPlaylistDownload(jobId), 900);
+    } catch (error) {
+      if (state.playlistDlJobId !== jobId) return;
+      state.playlistDlRunning = false;
+      state.playlistDlJobId = null;
+      state.playlistDl = { status: "error", error: (error && error.message) || "Der Playlist-Download ist fehlgeschlagen." };
+      renderPlaylist();
+    }
+  }
+
   /* ---------- Startup ---------- */
 
   async function init() {
     if (!app) return;
     renderDownloads();
     renderMix();
+    renderPlaylist();
     if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) {
       showError("Dieser Song-Link ist ungültig.");
       return;

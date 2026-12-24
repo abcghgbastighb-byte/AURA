@@ -191,9 +191,27 @@
             <div class="dj__actions">
               <button class="ghost-btn" id="dj-analyze-btn" type="button">Analysieren</button>
               <button class="btn btn--primary dj__mix-btn" id="dj-mix-btn" type="button">Mix-Vorschläge finden</button>
+              <button class="ghost-btn" id="dj-playlist-btn" type="button">Playlist erstellen</button>
             </div>
           </div>
           <div class="dj__body" id="dj-body"></div>
+        </section>
+
+        <section class="dj glass-card" id="playlist-panel" hidden aria-label="Mix-Playlist">
+          <div class="dj__head">
+            <div>
+              <span class="section-kicker">Playlist</span>
+              <h3 class="dj__title">Mix-Playlist bauen</h3>
+            </div>
+            <div class="dj__actions">
+              <label class="dj-select-wrap" for="playlist-count">
+                <span class="dj-select-label">Lieder</span>
+                <input class="dj-input" id="playlist-count" type="number" min="2" max="25" step="1" value="10" inputmode="numeric" aria-label="Anzahl der Lieder">
+              </label>
+              <button class="btn btn--primary dj__mix-btn" id="playlist-build-btn" type="button">Playlist erstellen</button>
+            </div>
+          </div>
+          <div class="dj__body" id="playlist-body"></div>
         </section>
 
         <div class="alt-head" id="alt-head">

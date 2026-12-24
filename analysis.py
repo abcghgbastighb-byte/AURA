@@ -490,6 +490,20 @@ def _related_entries(video_id: str, limit: int = 25) -> list[dict[str, Any]]:
     return [entry for entry in entries if isinstance(entry, dict) and entry.get("id")]
 
 
+PLAYLIST_MAX = 25
+PLAYLIST_DEFAULT = 10
+
+
+def _public_track(record: dict[str, Any], mix: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Strip the raw analysis into the compact shape the frontend uses."""
+    item = {key: value for key, value in record.items() if key != "analysis"}
+    an = record.get("analysis") or {}
+    item["bpm"] = an.get("bpm")
+    item["key"] = an.get("key")
+    item["mix"] = mix
+    return item
+
+
 def _pick_mix_candidates(entries: list[dict[str, Any]], seed_id: str, limit: int = 16) -> list[dict[str, Any]]:
     picked: list[dict[str, Any]] = []
     seen: set[str] = {seed_id}
@@ -564,3 +578,132 @@ def find_mixes(video_id: str, progress_cb: Callable[[dict[str, Any]], None] | No
     results.sort(key=lambda item: (item["mix"]["score"], -item["mix"]["tempo_diff"]), reverse=True)
     emit("Fertig", 100)
     return {"seed": seed, "results": results[:6], "checked": total}
+
+
+# ---------------------------------------------------------------------------
+# Playlist: a chain of tracks where every step mixes well with the one before
+# ---------------------------------------------------------------------------
+
+def _best_next(last: dict[str, Any], pool: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    best: tuple[dict[str, Any], dict[str, Any]] | None = None
+    best_key: tuple[int, float] | None = None
+    for record in pool:
+        mix = _mix_score(last, record)
+        if not mix:
+            continue
+        key = (mix["score"], -mix["tempo_diff"])
+        if best_key is None or key > best_key:
+            best_key = key
+            best = (record, mix)
+    return best
+
+
+def build_playlist(
+    video_id: str,
+    count: int = PLAYLIST_DEFAULT,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Build an ordered playlist where every song mixes with the previous one.
+
+    Starts from the given song and greedily picks the best fitting next song.
+    New candidates come from YouTube's auto-mix of the songs in the playlist.
+    """
+    def emit(stage: str, progress: float) -> None:
+        if progress_cb:
+            try:
+                progress_cb({"stage": stage, "progress": progress})
+            except Exception:
+                log.exception("Playlist progress callback failed")
+
+    video_id = str(video_id or "")
+    if not engine.VIDEO_ID_RE.match(video_id):
+        raise engine.EngineError("Ungültiger Treffer.")
+    try:
+        count = int(count)
+    except (TypeError, ValueError):
+        count = PLAYLIST_DEFAULT
+    count = max(2, min(PLAYLIST_MAX, count))
+
+    emit("Analysiere deinen Song (BPM und Tonart) …", 4)
+    seed = analyze_video(video_id)
+    if not seed.get("analysis"):
+        raise engine.EngineError("Dein Song konnte nicht analysiert werden.")
+
+    items: list[dict[str, Any]] = [_public_track(seed)]
+    records: list[dict[str, Any]] = [seed]
+    pool: list[dict[str, Any]] = []
+    seen: set[str] = {video_id}
+    queue: list[str] = [video_id]
+    expanded: set[str] = set()
+    checked = 0
+    stalls = 0
+
+    def expand(expand_id: str, budget: int = 12) -> list[dict[str, Any]]:
+        entries = _related_entries(expand_id, limit=25)
+        fresh: list[str] = []
+        for entry in _pick_mix_candidates(entries, expand_id, limit=16):
+            cand_id = str(entry.get("id") or "")
+            if cand_id in seen:
+                continue
+            seen.add(cand_id)
+            fresh.append(cand_id)
+            if len(fresh) >= budget:
+                break
+        if not fresh:
+            return []
+        found: list[dict[str, Any]] = []
+        base = 8 + ((len(items) - 1) / max(1, count - 1)) * 84
+        span = max(2.0, (84 / max(1, count - 1)) * 0.9)
+        processed = 0
+        with ThreadPoolExecutor(max_workers=3) as worker_pool:
+            futures = {worker_pool.submit(analyze_video, cand_id): cand_id for cand_id in fresh}
+            for future in as_completed(futures):
+                processed += 1
+                try:
+                    found.append(future.result())
+                except Exception as exc:
+                    log.info("Playlist candidate %s failed: %s", futures[future], exc)
+                emit(
+                    f"Analysiere Anschluss-Songs für Lied {len(items)} … {processed}/{len(fresh)}",
+                    round(min(98.0, base + span * (processed / len(fresh)))),
+                )
+        return found
+
+    while len(items) < count:
+        last = records[-1]
+        pick = _best_next(last, pool)
+        if pick is None:
+            if not queue:
+                break
+            expand_id = queue.pop(0)
+            if expand_id in expanded:
+                continue
+            expanded.add(expand_id)
+            emit(f"Analysiere Anschluss-Songs für Lied {len(items)} …", round(8 + ((len(items) - 1) / max(1, count - 1)) * 84))
+            new_records = expand(expand_id)
+            checked += len(new_records)
+            for record in new_records:
+                pool.append(record)
+                queue.append(record["id"])
+            stalls += 1
+            if stalls > 50:
+                break
+            continue
+        stalls = 0
+        record, mix = pick
+        pool.remove(record)
+        records.append(record)
+        items.append(_public_track(record, mix))
+        if record["id"] not in expanded:
+            # Expand the latest song first so the chain can keep moving.
+            queue.insert(0, record["id"])
+        emit(f"Playlist: {len(items)}/{count} Lieder", round(8 + ((len(items) - 1) / max(1, count - 1)) * 84))
+
+    emit("Fertig", 100)
+    result: dict[str, Any] = {"seed": seed, "items": items, "checked": checked}
+    if len(items) < count:
+        result["message"] = (
+            f"Es gibt nur {len(items)} Lieder, die sich sauber aneinanderreihen lassen. "
+            "Wähle eine kleinere Anzahl oder einen anderen Start-Song."
+        )
+    return result
