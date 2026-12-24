@@ -560,11 +560,30 @@
 
   const KEY_NAMES = { C: "C", "C#": "C#", D: "D", "D#": "D#", E: "E", F: "F", "F#": "F#", G: "G", "G#": "G#", A: "A", "A#": "A#", B: "B" };
 
+  const DJ_FORMATS = [
+    { value: "mp3:320", label: "MP3 · 320 kbps", format: "mp3", quality: 320 },
+    { value: "mp3:256", label: "MP3 · 256 kbps", format: "mp3", quality: 256 },
+    { value: "mp3:192", label: "MP3 · 192 kbps", format: "mp3", quality: 192 },
+    { value: "mp3:128", label: "MP3 · 128 kbps", format: "mp3", quality: 128 },
+    { value: "m4a:256", label: "M4A · 256 kbps", format: "m4a", quality: 256 },
+    { value: "m4a:192", label: "M4A · 192 kbps", format: "m4a", quality: 192 },
+    { value: "m4a:128", label: "M4A · 128 kbps", format: "m4a", quality: 128 },
+    { value: "wav", label: "WAV · PCM 16 Bit", format: "wav", quality: null },
+    { value: "flac", label: "FLAC · verlustfrei", format: "flac", quality: null },
+    { value: "original", label: "Original · beste Quelle", format: "original", quality: null },
+  ];
+  const DJ_DEFAULT_FORMAT = "mp3:320";
+
+  function djFormatOptions(selected) {
+    return DJ_FORMATS.map((item) => `<option value="${item.value}"${item.value === selected ? " selected" : ""}>${escapeHtml(item.label)}</option>`).join("");
+  }
+
   function djFor(id) {
     if (!state.dj[id]) {
       state.dj[id] = {
         analysis: null, analyzing: false, analyzeError: "",
         mix: null, mixing: false, mixError: "", stage: "", progress: 0, jobId: null, pollTimer: null,
+        loadFormats: {},
       };
     }
     return state.dj[id];
@@ -664,14 +683,17 @@
           const key = item.key || {};
           const bpm = Math.round(Number(item.bpm) || 0);
           const reasons = (item.mix && item.mix.reasons) || [];
+          const selectedFormat = dj.loadFormats[item.id] || DJ_DEFAULT_FORMAT;
+          const songUrl = `/song/${encodeURIComponent(item.id)}`;
           html += `
             <article class="dj-mix-card">
-              <div class="dj-mix-card__media">
+              <a class="dj-mix-card__media" href="${songUrl}" target="_blank" rel="noopener" title="In neuem Tab öffnen (oder mittlere Maustaste)" aria-label="${escapeHtml(displayTrack(item))} in neuem Tab öffnen">
                 <img src="${escapeHtml(item.thumbnail)}" alt="Cover von ${escapeHtml(displayTrack(item))}" loading="lazy" onerror="this.classList.add('is-broken')">
                 <span class="dj-mix-card__score" title="Mix-Passung"><b>${Number(item.mix && item.mix.score) || 0}</b><small>Punkte</small></span>
-              </div>
+                <span class="dj-mix-card__open">Im Tab öffnen ↗</span>
+              </a>
               <div class="dj-mix-card__body">
-                <b class="dj-mix-card__title">${escapeHtml(displayTrack(item))}</b>
+                <a class="dj-mix-card__title" href="${songUrl}" target="_blank" rel="noopener">${escapeHtml(displayTrack(item))}</a>
                 <span class="dj-mix-card__artist">${escapeHtml(displayArtist(item))}</span>
                 <div class="dj-mix-card__tags">
                   <span class="badge">${bpm || "–"} BPM</span>
@@ -679,12 +701,16 @@
                   ${item.genre ? `<span class="badge">${escapeHtml(item.genre)}</span>` : ""}
                 </div>
                 ${reasons.length ? `<p class="dj-mix-card__why">${escapeHtml(reasons.join(" · "))}</p>` : ""}
-                <button class="btn btn--primary dj-load-btn" type="button" data-dj-load="${index}">Als MP3 laden${icons.download}</button>
+                <div class="dj-mix-card__load">
+                  <select class="dj-select" data-dj-format="${index}" aria-label="Format für ${escapeHtml(displayTrack(item))} wählen">${djFormatOptions(selectedFormat)}</select>
+                  <button class="btn btn--primary dj-load-btn" type="button" data-dj-load="${index}">Laden${icons.download}</button>
+                </div>
               </div>
             </article>
           `;
         });
         html += `</div>`;
+        html += `<p class="dj-hint">Tipp: Cover oder Titel mit der mittleren Maustaste anklicken, um den Song in einem eigenen Tab zu öffnen. Dort gibt es auch die volle Mix-Suche.</p>`;
       }
     }
 
@@ -692,12 +718,21 @@
 
     if (analyzeBtn) analyzeBtn.onclick = () => runAnalyze(id);
     if (mixBtn) mixBtn.onclick = () => runMix(id);
+    body.querySelectorAll("[data-dj-format]").forEach((select) => {
+      select.addEventListener("change", () => {
+        const items = (djFor(id).mix && djFor(id).mix.results) || [];
+        const pick = items[Number(select.dataset.djFormat)];
+        if (pick) djFor(id).loadFormats[pick.id] = select.value;
+      });
+    });
     body.querySelectorAll("[data-dj-load]").forEach((button) => {
       button.addEventListener("click", () => {
-        const item = (djFor(id).mix && djFor(id).mix.results) || [];
-        const pick = item[Number(button.dataset.djLoad)];
+        const items = (djFor(id).mix && djFor(id).mix.results) || [];
+        const pick = items[Number(button.dataset.djLoad)];
         if (!pick) return;
-        startDownload({ candidate: pick, format: "mp3", quality: 320 });
+        const select = body.querySelector(`[data-dj-format="${button.dataset.djLoad}"]`);
+        const choice = DJ_FORMATS.find((item) => item.value === (select ? select.value : DJ_DEFAULT_FORMAT)) || DJ_FORMATS[0];
+        startDownload({ candidate: pick, format: choice.format, quality: choice.quality });
       });
     });
   }

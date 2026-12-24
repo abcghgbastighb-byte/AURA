@@ -387,6 +387,14 @@ def api_mix_job(job_id: str):
         return jsonify(_public_mix_job(job))
 
 
+@app.get("/song/<video_id>")
+def song_page(video_id: str):
+    """Own page for every song, so it can be opened in a new tab."""
+    if not engine.VIDEO_ID_RE.match(video_id):
+        abort(404)
+    return render_template("song.html", video_id=video_id)
+
+
 if __name__ == "__main__":
     port_value = os.environ.get("PORT", "").strip()
     port = int(port_value) if port_value.isdigit() and int(port_value) > 0 else 5000

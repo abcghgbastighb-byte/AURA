@@ -29,7 +29,8 @@ Voraussetzungen: Python 3.10 oder neuer und eine Internetverbindung. FFmpeg komm
 - Hörprobe direkt in der Trefferkarte, vor dem Download
 - Automatische Wiederholung, falls YouTube einen Download kurzzeitig blockiert
 - DJ-Analyse: BPM (Tempo), Tonart in Camelot-Schreibweise (z. B. 12A, 4B) und Genre-Schätzung
-- Mix-Vorschläge: ähnliche Songs mit passender Tonart und ähnlichem Tempo, inklusive Begründung und Direkt-Download
+- Mix-Vorschläge: ähnliche Songs mit passender Tonart und ähnlichem Tempo, inklusive Begründung und Direkt-Download in jedem Format
+- Eigene Seite pro Song unter `/song/<video_id>`: Cover oder Titel mit der mittleren Maustaste anklicken und der Song öffnet sich in einem neuen Tab (mit Analyse, Mix-Vorschlägen und Format-Auswahl)
 
 ## Cookies (wenn YouTube blockiert)
 
