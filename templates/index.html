@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#06050b">
+  <meta name="description" content="AURA findet den besten Treffer für deinen Song und liefert ihn als MP3, WAV, FLAC, M4A oder Originaldatei.">
+  <title>AURA — Dein Song. In Bestform.</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23ff8ca1'/%3E%3Cstop offset='.5' stop-color='%23c7a6ff'/%3E%3Cstop offset='1' stop-color='%237ee8ff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='18' fill='url(%23g)'/%3E%3Cpath d='M11 32h6M21 22v20M32 14v36M43 24v16M53 30v4' stroke='%23180c20' stroke-width='5' stroke-linecap='round' fill='none'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <script defer src="{{ url_for('static', filename='js/app.js') }}"></script>
+</head>
+<body>
+  <a class="skip-link" href="#suche">Zur Suche springen</a>
+
+  <div class="scene" aria-hidden="true">
+    <div class="aurora aurora--1"></div>
+    <div class="aurora aurora--2"></div>
+    <div class="aurora aurora--3"></div>
+    <div class="scene__grid"></div>
+    <div class="scene__noise"></div>
+  </div>
+
+  <header class="nav">
+    <a class="brand" href="/" aria-label="AURA Startseite">
+      <span class="brand__mark" aria-hidden="true">
+        <svg viewBox="0 0 32 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+          <path d="M4 12h0M9 8v8M14 4v16M19 9v6M24 5v14M29 11v2"/>
+        </svg>
+      </span>
+      <span class="brand__name">AURA</span>
+    </a>
+
+    <nav class="nav__links" aria-label="Hauptnavigation">
+      <a href="#suche">Suche</a>
+      <a href="#formate">Formate</a>
+    </nav>
+
+    <div class="nav__status glass-chip" id="engine-status" title="Status der Audio-Engine">
+      <span class="status-dot" aria-hidden="true"></span>
+      <span id="engine-label">Engine wird geprüft …</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" id="suche">
+      <div class="hero__copy">
+        <div class="eyebrow glass-chip reveal" style="--d:.05s">
+          <span class="eyebrow__dot" aria-hidden="true"></span>
+          Musiksuche, die mitdenkt
+        </div>
+
+        <h1 class="hero__title reveal" style="--d:.12s">
+          Dein Song.<br>
+          <em>In Bestform.</em>
+        </h1>
+
+        <p class="hero__lede reveal" style="--d:.2s">
+          Ein Titel, ein Klick. AURA findet den besten Treffer, prüft die Audioquelle
+          und liefert dein Wunschformat – sauber getaggt, mit Cover.
+        </p>
+
+        <form class="search reveal" id="search-form" style="--d:.28s" role="search" novalidate>
+          <div class="search__box" id="search-box">
+            <svg class="search__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="6.5"/>
+              <path d="m16 16 4.2 4.2"/>
+            </svg>
+            <label class="sr-only" for="search-input">Songtitel, Künstler oder YouTube-Link</label>
+            <input
+              id="search-input"
+              name="q"
+              type="search"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              maxlength="180"
+              placeholder="Titel, Künstler oder YouTube-Link …"
+              aria-describedby="search-help"
+            >
+            <button class="search__clear" id="search-clear" type="button" aria-label="Eingabe löschen" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6 6 18"/>
+              </svg>
+            </button>
+            <button class="search__submit" id="search-submit" type="submit">
+              <span class="search__submit-label">Finden</span>
+              <span class="search__spinner" aria-hidden="true"></span>
+              <svg class="search__arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 12h14M13 6l6 6-6 6"/>
+              </svg>
+            </button>
+          </div>
+
+          <div class="search__meta">
+            <div class="search__chips" aria-label="Beispielsuchen">
+              <span class="search__hint" id="search-help">Probier es aus:</span>
+              <button type="button" class="chip" data-query="Blinding Lights The Weeknd">Blinding Lights</button>
+              <button type="button" class="chip" data-query="Die With A Smile Lady Gaga Bruno Mars">Die With A Smile</button>
+              <button type="button" class="chip" data-query="Bohemian Rhapsody Queen">Bohemian Rhapsody</button>
+            </div>
+            <span class="search__kbd" aria-hidden="true"><kbd>/</kbd> zum Suchen</span>
+          </div>
+        </form>
+      </div>
+
+      <div class="hero__visual reveal" style="--d:.2s" aria-hidden="true">
+        <div class="orb">
+          <div class="orb__halo"></div>
+          <div class="orb__ring orb__ring--outer"></div>
+          <div class="orb__ring orb__ring--inner"></div>
+
+          <div class="orb__disc" id="orb-disc">
+            <div class="orb__grooves"></div>
+            <div class="orb__label">
+              <svg viewBox="0 0 48 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round">
+                <path d="M3 12h0M9 7v10M15 3v18M21 8v8M27 5v14M33 2v20M39 8v8M45 11v2"/>
+              </svg>
+              <span>AURA</span>
+              <small>HIGH FIDELITY</small>
+            </div>
+          </div>
+
+          <div class="float-chip float-chip--1">
+            <span class="float-chip__dot" style="--c:#ff8ca1"></span><b>MP3</b><small>320 kbps</small>
+          </div>
+          <div class="float-chip float-chip--2">
+            <span class="float-chip__dot" style="--c:#ffc46b"></span><b>WAV</b><small>PCM 16 Bit</small>
+          </div>
+          <div class="float-chip float-chip--3">
+            <span class="float-chip__dot" style="--c:#5eead4"></span><b>FLAC</b><small>Lossless</small>
+          </div>
+          <div class="float-chip float-chip--4">
+            <span class="float-chip__dot" style="--c:#8ba6ff"></span><b>M4A</b><small>AAC 256</small>
+          </div>
+          <div class="float-chip float-chip--5">
+            <span class="float-chip__dot" style="--c:#c7a6ff"></span><b>Original</b><small>Opus</small>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="results" id="results" hidden aria-live="polite">
+      <div class="section-head">
+        <div>
+          <span class="section-kicker">Suchergebnis</span>
+          <h2 class="section-title">Das passt zu <em id="results-query"></em></h2>
+        </div>
+        <button class="ghost-btn" id="new-search-btn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.5"/>
+            <path d="m16 16 4.2 4.2"/>
+          </svg>
+          Neue Suche
+        </button>
+      </div>
+
+      <div class="notice notice--warn" id="results-warning" hidden></div>
+
+      <div class="results-loading glass-card" id="results-loading" hidden>
+        <div class="skeleton results-loading__cover"></div>
+        <div class="results-loading__body">
+          <div class="results-loading__status">
+            <span class="mini-spinner" aria-hidden="true"></span>
+            <span id="loading-step">Suche nach dem besten Treffer …</span>
+          </div>
+          <div class="skeleton" style="height:14px;width:32%"></div>
+          <div class="skeleton" style="height:44px;width:82%;margin-top:18px"></div>
+          <div class="skeleton" style="height:18px;width:46%;margin-top:14px"></div>
+          <div class="results-loading__chips">
+            <div class="skeleton" style="height:30px;width:120px;border-radius:999px"></div>
+            <div class="skeleton" style="height:30px;width:140px;border-radius:999px"></div>
+            <div class="skeleton" style="height:30px;width:104px;border-radius:999px"></div>
+          </div>
+          <div class="skeleton" style="height:180px;width:100%;margin-top:26px;border-radius:22px"></div>
+        </div>
+      </div>
+
+      <div id="results-content" hidden>
+        <article class="match glass-card" id="match-card" aria-label="Ausgewählter Treffer"></article>
+
+        <div class="alt-head" id="alt-head">
+          <h3>Weitere Treffer</h3>
+          <span id="alt-count"></span>
+        </div>
+        <div class="alt-grid" id="alt-grid"></div>
+      </div>
+
+      <div class="empty glass-card" id="results-empty" hidden>
+        <div class="empty__icon" id="empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <circle cx="11" cy="11" r="6.5"/>
+            <path d="m16 16 4.2 4.2M8.5 11h5"/>
+          </svg>
+        </div>
+        <h3 id="empty-title">Nichts gefunden</h3>
+        <p id="empty-text">Prüfe die Schreibweise oder versuche es mit Künstler und Titel.</p>
+        <button class="ghost-btn" id="empty-retry" type="button">Noch einmal versuchen</button>
+      </div>
+    </section>
+
+    <section class="formats" id="formate">
+      <div class="section-head">
+        <div>
+          <span class="section-kicker">Formate</span>
+          <h2 class="section-title">Ein Song. <em>Jedes Format.</em></h2>
+          <p class="section-lede">Wähle, was zu dir passt: maximale Kompatibilität, verlustfreier Container oder die unveränderte Originaldatei.</p>
+        </div>
+      </div>
+
+      <div class="format-grid">
+        <article class="format-card glass" style="--glow:#ff7a9c;--card-grad:linear-gradient(135deg,#ffd0c2,#ff8ca1);--d:.05s">
+          <span class="format-card__num">01</span>
+          <span class="format-card__abbr">MP3</span>
+          <h3>Überall dabei</h3>
+          <p>Der Klassiker für Auto, Handy und alte Player. Bis 320 kbps.</p>
+          <span class="format-card__tag">320 kbps</span>
+        </article>
+        <article class="format-card glass" style="--glow:#ffb86b;--card-grad:linear-gradient(135deg,#ffe8b5,#ffb86b);--d:.1s">
+          <span class="format-card__num">02</span>
+          <span class="format-card__abbr">WAV</span>
+          <h3>Unkomprimiert</h3>
+          <p>PCM in 16 Bit. Ideal für Schnitt und Weiterverarbeitung.</p>
+          <span class="format-card__tag">PCM · 16 Bit</span>
+        </article>
+        <article class="format-card glass" style="--glow:#5eead4;--card-grad:linear-gradient(135deg,#c8f9e8,#5eead4);--d:.15s">
+          <span class="format-card__num">03</span>
+          <span class="format-card__abbr">FLAC</span>
+          <h3>Verlustfrei</h3>
+          <p>Komprimiert ohne Qualitätsverlust. Perfekt fürs Archiv.</p>
+          <span class="format-card__tag">Lossless</span>
+        </article>
+        <article class="format-card glass" style="--glow:#7d9bff;--card-grad:linear-gradient(135deg,#cdd8ff,#8ba6ff);--d:.2s">
+          <span class="format-card__num">04</span>
+          <span class="format-card__abbr">M4A</span>
+          <h3>Kompakt &amp; klar</h3>
+          <p>AAC für Apple-Geräte und kleine Dateien. Bis 256 kbps.</p>
+          <span class="format-card__tag">AAC · 256 kbps</span>
+        </article>
+        <article class="format-card glass" style="--glow:#b58cff;--card-grad:linear-gradient(135deg,#ecd6ff,#b58cff);--d:.25s">
+          <span class="format-card__num">05</span>
+          <span class="format-card__abbr">Original</span>
+          <h3>Beste Quelle</h3>
+          <p>Die beste Audiospur, ohne Neucodierung. Maximale Qualität.</p>
+          <span class="format-card__tag">Opus / AAC</span>
+        </article>
+      </div>
+
+      <div class="formats__note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"/>
+          <path d="M12 11v5M12 7.8v.2"/>
+        </svg>
+        <span>Ehrliche Qualität: Die besten YouTube-Audiospuren liegen meist bei 128–160 kbps (Opus oder AAC). WAV und FLAC verpacken diese Quelle verlustfrei – neue Klangdetails entstehen dabei nicht. „Original“ behält die Quelle unverändert.</span>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>© <span id="year">2026</span> AURA · Musik in Bestform.</span>
+    <span>Für den persönlichen Gebrauch. Lade nur Inhalte, für die du die nötigen Rechte hast.</span>
+  </footer>
+
+  <aside class="dock" id="dock" hidden aria-live="polite" aria-label="Download-Leiste">
+    <div class="dock__inner">
+      <div class="dock__cover">
+        <img id="dock-cover" alt="" src="">
+        <span class="dock__cover-pulse" aria-hidden="true"></span>
+      </div>
+
+      <div class="dock__main">
+        <div class="dock__head">
+          <div class="dock__titles">
+            <span class="dock__kicker" id="dock-kicker">Download läuft</span>
+            <h4 id="dock-title">…</h4>
+          </div>
+          <span class="dock__pct" id="dock-pct">0 %</span>
+        </div>
+
+        <div class="dock__progress" id="dock-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <div class="dock__bar" id="dock-bar"></div>
+        </div>
+        <div class="dock__status">
+          <span id="dock-stage">Wird vorbereitet …</span>
+          <span id="dock-meta"></span>
+        </div>
+
+        <div class="dock__player" id="dock-player" hidden>
+          <button class="play-btn" id="play-btn" type="button" aria-label="Vorschau abspielen">
+            <svg class="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg>
+            <svg class="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>
+          </button>
+          <div class="player__wave" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span>
+          </div>
+          <input type="range" id="seek" min="0" max="100" value="0" step="0.1" aria-label="Wiedergabeposition">
+          <span class="player__time" id="time">0:00 / 0:00</span>
+          <audio id="dock-audio" preload="metadata"></audio>
+        </div>
+      </div>
+
+      <div class="dock__actions">
+        <button class="btn btn--ghost dock__retry" id="dock-retry" type="button" hidden>Nochmal</button>
+        <a class="btn btn--primary dock__save" id="dock-save" href="#" download hidden>
+          Speichern
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19h14"/>
+          </svg>
+        </a>
+        <button class="icon-btn" id="dock-close" type="button" aria-label="Download-Leiste schließen">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6 6 18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <audio id="preview-audio" preload="none"></audio>
+  <div class="toast-stack" id="toasts" aria-live="assertive"></div>
+</body>
+</html>
