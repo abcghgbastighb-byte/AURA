@@ -11,6 +11,8 @@ import tempfile
 import threading
 import time
 import unicodedata
+import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
@@ -80,6 +82,50 @@ GENRE_RULES: list[tuple[str, str]] = [
 ]
 
 GENRE_PATTERNS = [(re.compile(pattern, re.IGNORECASE), label) for pattern, label in GENRE_RULES]
+
+# Bump when the genre lookup changes, so cached records get their genre refreshed.
+GENRE_VERSION = 1
+
+# iTunes genre names -> labels used by AURA.
+ITUNES_GENRE_MAP = {
+    "hip-hop/rap": "Hip-Hop",
+    "r&b/soul": "R&B / Soul",
+    "dance": "Electronic",
+    "electronic": "Electronic",
+    "house": "House",
+    "techno": "Techno",
+    "trance": "Trance",
+    "alternative": "Indie / Alternative",
+    "indie rock": "Indie / Alternative",
+    "indie pop": "Indie / Alternative",
+    "rock": "Rock",
+    "hard rock": "Rock",
+    "metal": "Metal",
+    "punk": "Punk",
+    "pop": "Pop",
+    "singer/songwriter": "Folk / Ballade",
+    "folk": "Folk / Ballade",
+    "country": "Country",
+    "jazz": "Jazz",
+    "latin": "Latin",
+    "reggae": "Reggae / Dancehall",
+    "funk": "Funk / Disco",
+    "classical": "Klassik",
+    "schlager": "Schlager",
+    "new age": "Ambient",
+    "ambient": "Ambient",
+}
+
+# Genres that DJs mix into each other.
+GENRE_FAMILIES = {
+    "pop": {"Pop", "Electronic", "House", "Dance", "Electro", "Synthwave", "Disco", "Funk / Disco"},
+    "urban": {"Hip-Hop", "R&B / Soul", "Rap", "Trap", "Drill", "Reggaeton", "Latin", "Afro", "Afrobeats", "Reggae / Dancehall"},
+    "rock": {"Rock", "Indie / Alternative", "Alternative", "Punk", "Metal", "Folk / Ballade", "Folk", "Country", "Singer/Songwriter"},
+    "electronic": {"Techno", "Trance", "Dubstep", "Drum & Bass", "Hardstyle", "Phonk", "Ambient", "Lo-Fi"},
+}
+_GENRE_FAMILY_LOOKUP = {
+    label.casefold(): family for family, labels in GENRE_FAMILIES.items() for label in labels
+}
 
 CACHE_DIR = engine.WORK_DIR / "analysis"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -288,6 +334,94 @@ def _estimate_genre(info: dict[str, Any]) -> str | None:
     return None
 
 
+def _norm_match(value: str) -> str:
+    """Normalize a title or artist for a loose comparison."""
+    text = unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode("ascii").lower()
+    text = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", text)
+    text = re.sub(
+        r"\b(ft|feat|featuring|with|remaster(ed)?|official|video|lyrics?|audio|visualizer|music|version|edit|live|hd|hq|4k|explicit|clean)\b.*$",
+        " ",
+        text,
+    )
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return " ".join(text.split())
+
+
+def _itunes_genre(artist: str, track: str) -> str | None:
+    """Look up the genre on iTunes. Returns a label, "" if nothing matched, None on network error."""
+    term = f"{artist} {track}".strip()
+    if len(term) < 2:
+        return ""
+    query = urllib.parse.urlencode({"term": term, "entity": "song", "limit": 8})
+    try:
+        request = urllib.request.Request(
+            f"https://itunes.apple.com/search?{query}",
+            headers={"User-Agent": "AURA/1.1"},
+        )
+        with urllib.request.urlopen(request, timeout=8) as response:
+            data = json.load(response)
+    except Exception as exc:
+        log.info("iTunes genre lookup failed for %s: %s", term, exc)
+        return None
+    want_title = _norm_match(track)
+    want_artist = _norm_match(artist)
+    if not want_title:
+        return ""
+    best_rank = 0
+    best_genre: str | None = None
+    for item in data.get("results") or []:
+        if not isinstance(item, dict):
+            continue
+        raw_genre = str(item.get("primaryGenreName") or "").strip()
+        if not raw_genre:
+            continue
+        rt = _norm_match(str(item.get("trackName") or ""))
+        ra = _norm_match(str(item.get("artistName") or ""))
+        if not rt:
+            continue
+        if rt == want_title:
+            title_score = 2
+        elif rt.startswith(want_title) or want_title.startswith(rt):
+            title_score = 1
+        else:
+            continue
+        if want_artist and ra == want_artist:
+            artist_score = 2
+        elif want_artist and ra and (want_artist in ra or ra in want_artist):
+            artist_score = 1
+        else:
+            artist_score = 0
+        rank = title_score * 3 + artist_score
+        if rank >= 4 and rank > best_rank:
+            best_rank = rank
+            best_genre = raw_genre
+    if not best_genre:
+        return ""
+    return ITUNES_GENRE_MAP.get(best_genre.casefold(), best_genre)
+
+
+def _genre_family(genre: str | None) -> str | None:
+    if not genre:
+        return None
+    return _GENRE_FAMILY_LOOKUP.get(str(genre).strip().casefold())
+
+
+def _refresh_genre(record: dict[str, Any]) -> bool:
+    """Fill in the genre of an older cached record without a new audio analysis."""
+    if record.get("genre_v") == GENRE_VERSION:
+        return False
+    artist = str(record.get("artist") or "")
+    track = str(record.get("track") or record.get("title") or "")
+    found = _itunes_genre(artist, track)
+    if found is None:
+        return False
+    if found:
+        record["genre"] = found
+    record["genre_v"] = GENRE_VERSION
+    _cache_put(str(record.get("id") or ""), record)
+    return True
+
+
 def _analyze_file(path: Path) -> dict[str, Any]:
     samples = _read_pcm(path)
     if len(samples) < SAMPLE_RATE * 20:
@@ -362,6 +496,11 @@ def analyze_video(video_id: str) -> dict[str, Any]:
         raise engine.EngineError("Ungültiger Treffer.")
     cached = _cache_get(video_id)
     if cached and cached.get("analysis") and cached.get("v") == ANALYSIS_VERSION:
+        if cached.get("genre_v") != GENRE_VERSION:
+            try:
+                _refresh_genre(cached)
+            except Exception:
+                log.exception("Genre refresh failed for %s", video_id)
         return cached
 
     info, path, workdir = _download_for_analysis(video_id)
@@ -371,6 +510,7 @@ def analyze_video(video_id: str) -> dict[str, Any]:
             info.get("title") or "Unbekannter Titel",
             info.get("channel") or info.get("uploader") or "",
         )
+        genre_lookup = _itunes_genre(artist, track or str(info.get("title") or ""))
         record = {
             "id": video_id,
             "title": str(info.get("title") or "Unbekannter Titel"),
@@ -380,7 +520,8 @@ def analyze_video(video_id: str) -> dict[str, Any]:
             "thumbnail": f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
             "duration": int(info["duration"]) if isinstance(info.get("duration"), (int, float)) else None,
             "views": int(info["view_count"]) if isinstance(info.get("view_count"), (int, float)) else None,
-            "genre": _estimate_genre(info),
+            "genre": genre_lookup or _estimate_genre(info),
+            "genre_v": GENRE_VERSION if genre_lookup is not None else 0,
             "analysis": analysis,
             "v": ANALYSIS_VERSION,
         }
@@ -462,6 +603,14 @@ def _mix_score(seed: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any
     if seed.get("genre") and candidate.get("genre") and seed["genre"] == candidate["genre"]:
         genre_score = 8
         reasons.append(f"Gleiches Genre ({seed['genre']})")
+    elif (
+        seed.get("genre")
+        and candidate.get("genre")
+        and _genre_family(seed["genre"])
+        and _genre_family(seed["genre"]) == _genre_family(candidate["genre"])
+    ):
+        genre_score = 4
+        reasons.append(f"Passendes Genre ({candidate['genre']})")
     total = harmonic_score + tempo_score + genre_score
     return {
         "score": int(total),
@@ -587,25 +736,26 @@ def find_mixes(video_id: str, progress_cb: Callable[[dict[str, Any]], None] | No
 def _best_next(
     last: dict[str, Any],
     pool: list[dict[str, Any]],
-    skip_artists: set[str] | None = None,
+    anchor_family: str | None = None,
+    strict_genre: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     best: tuple[dict[str, Any], dict[str, Any]] | None = None
     best_key: tuple[int, float] | None = None
     for record in pool:
-        if skip_artists and _artist_key(record) in skip_artists:
+        family = _genre_family(record.get("genre"))
+        if strict_genre and anchor_family and family and family != anchor_family:
             continue
         mix = _mix_score(last, record)
         if not mix:
             continue
-        key = (mix["score"], -mix["tempo_diff"])
+        score = mix["score"]
+        if anchor_family and family:
+            score += 30 if family == anchor_family else -15
+        key = (score, -mix["tempo_diff"])
         if best_key is None or key > best_key:
             best_key = key
             best = (record, mix)
     return best
-
-
-def _artist_key(record: dict[str, Any]) -> str:
-    return str(record.get("artist") or record.get("channel") or "").strip().casefold()
 
 
 def build_playlist(
@@ -641,7 +791,7 @@ def build_playlist(
 
     items: list[dict[str, Any]] = [_public_track(seed)]
     records: list[dict[str, Any]] = [seed]
-    used_artists: set[str] = {_artist_key(seed)}
+    anchor_family = _genre_family(seed.get("genre"))
     pool: list[dict[str, Any]] = []
     seen: set[str] = {video_id}
     queue: list[str] = [video_id]
@@ -682,29 +832,31 @@ def build_playlist(
 
     while len(items) < count:
         last = records[-1]
-        pick = _best_next(last, pool, used_artists)
+        # Prefer songs in the same genre family as the start song. Only if no such
+        # song fits, take a different genre instead of stopping early.
+        pick = _best_next(last, pool, anchor_family, strict_genre=True)
         if pick is None:
-            if not queue:
-                break
-            expand_id = queue.pop(0)
-            if expand_id in expanded:
+            if queue:
+                expand_id = queue.pop(0)
+                if expand_id in expanded:
+                    continue
+                expanded.add(expand_id)
+                emit(f"Analysiere Anschluss-Songs für Lied {len(items)} …", round(8 + ((len(items) - 1) / max(1, count - 1)) * 84))
+                new_records = expand(expand_id)
+                checked += len(new_records)
+                for record in new_records:
+                    pool.append(record)
+                stalls += 1
+                if stalls > 50:
+                    break
                 continue
-            expanded.add(expand_id)
-            emit(f"Analysiere Anschluss-Songs für Lied {len(items)} …", round(8 + ((len(items) - 1) / max(1, count - 1)) * 84))
-            new_records = expand(expand_id)
-            checked += len(new_records)
-            for record in new_records:
-                pool.append(record)
-                queue.append(record["id"])
-            stalls += 1
-            if stalls > 50:
+            pick = _best_next(last, pool, anchor_family, strict_genre=False)
+            if pick is None:
                 break
-            continue
         stalls = 0
         record, mix = pick
         pool.remove(record)
         records.append(record)
-        used_artists.add(_artist_key(record))
         items.append(_public_track(record, mix))
         if record["id"] not in expanded:
             # Expand the latest song first so the chain can keep moving.
