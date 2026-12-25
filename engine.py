@@ -155,13 +155,32 @@ if JS_RUNTIMES:
     YDL_BASE["js_runtimes"] = JS_RUNTIMES
 
 
+def _writable_cookie_file(path: Path) -> str:
+    """Return a cookie file yt-dlp can update.
+
+    yt-dlp writes refreshed cookies back to the file. A read-only cookies.txt
+    (for example a read-only Docker mount) would fail with a permission error,
+    so AURA uses a writable copy in the work folder in that case.
+    """
+    if not path.is_file() or os.access(path, os.W_OK):
+        return str(path)
+    target = WORK_DIR / "cookies.txt"
+    try:
+        if not target.is_file() or target.read_bytes() != path.read_bytes():
+            target.write_bytes(path.read_bytes())
+        os.chmod(target, 0o600)
+        return str(target)
+    except OSError:
+        return str(path)
+
+
 def _cookie_opts() -> dict[str, Any]:
     """Return the current cookie options for yt-dlp and refresh COOKIES."""
     global COOKIES
     cookies = _find_cookies()
     COOKIES = cookies
     if "cookiefile" in cookies:
-        return {"cookiefile": cookies["cookiefile"]}
+        return {"cookiefile": _writable_cookie_file(Path(cookies["cookiefile"]))}
     if "cookiesfrombrowser" in cookies:
         return {"cookiesfrombrowser": cookies["cookiesfrombrowser"]}
     return {}
