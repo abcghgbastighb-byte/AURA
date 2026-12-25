@@ -515,9 +515,7 @@
             <svg viewBox="0 0 68 68" aria-hidden="true">
               <defs>
                 <linearGradient id="scoreGrad" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0" stop-color="#ff8ca1"/>
-                  <stop offset=".5" stop-color="#c9a8ff"/>
-                  <stop offset="1" stop-color="#7ee8ff"/>
+                  <stop offset="0" stop-color="#ff6b4a"/>
                 </linearGradient>
               </defs>
               <circle cx="34" cy="34" r="28"/>
