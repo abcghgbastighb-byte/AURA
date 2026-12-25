@@ -13,7 +13,7 @@ import time
 import unicodedata
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
@@ -31,6 +31,15 @@ log = logging.getLogger("aura.analysis")
 SAMPLE_RATE = 22050
 # Bump when the analysis algorithms change, so old cached results are recalculated.
 ANALYSIS_VERSION = 2
+
+# How many candidates are analysed at the same time. One analysis is mostly waiting
+# for YouTube (about 9 s per song), so more workers shorten the wait and do not
+# change the result.
+ANALYSIS_WORKERS = 6
+
+# Shared pool for light work that runs alongside the heavy analysis
+# (seed analysis, mix list fetches).
+_PREFETCH_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="aura-prefetch")
 
 # Camelot wheel: number -> tonic pitch class for major ("B") and minor ("A") keys.
 MAJOR_CAMELOT = {0: 8, 1: 3, 2: 10, 3: 5, 4: 12, 5: 7, 6: 2, 7: 9, 8: 4, 9: 11, 10: 6, 11: 1}
@@ -709,14 +718,18 @@ def find_mixes(video_id: str, progress_cb: Callable[[dict[str, Any]], None] | No
         raise engine.EngineError("Ungültiger Treffer.")
 
     emit("Analysiere deinen Song (BPM und Tonart) …", 5)
-    seed = analyze_video(video_id)
-    if not seed.get("analysis"):
-        raise engine.EngineError("Dein Song konnte nicht analysiert werden.")
-    emit("Suche ähnliche Songs …", 15)
+    # Analyse the seed in the background while the mix list is fetched and the
+    # candidates are analysed: the candidates do not depend on the seed, only the
+    # scoring does. This saves the full wait for the seed.
+    seed_future = _PREFETCH_POOL.submit(analyze_video, video_id)
     entries = _related_entries(video_id)
     candidates = _pick_mix_candidates(entries, video_id)
     if not candidates:
+        seed = seed_future.result()
+        if not seed.get("analysis"):
+            raise engine.EngineError("Dein Song konnte nicht analysiert werden.")
         return {"seed": seed, "results": [], "message": "Keine ähnlichen Songs gefunden."}
+    emit("Suche ähnliche Songs …", 15)
 
     analysed: list[dict[str, Any]] = []
 
@@ -724,7 +737,8 @@ def find_mixes(video_id: str, progress_cb: Callable[[dict[str, Any]], None] | No
         total = len(group)
         done = 0
         emit(f"{stage} … 0/{total}", start)
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        pool = ThreadPoolExecutor(max_workers=ANALYSIS_WORKERS, thread_name_prefix="aura-mix")
+        try:
             futures = {pool.submit(analyze_video, str(entry["id"])): entry for entry in group}
             for future in as_completed(futures):
                 entry = futures[future]
@@ -734,6 +748,11 @@ def find_mixes(video_id: str, progress_cb: Callable[[dict[str, Any]], None] | No
                 except Exception as exc:
                     log.info("Mix candidate %s failed: %s", entry.get("id"), exc)
                 emit(f"{stage} … {done}/{total}", start + (done / total) * (end - start))
+                if seed_future.done() and seed_future.exception() is not None:
+                    # The seed itself failed (e.g. blocked or unavailable): stop early.
+                    raise seed_future.exception()
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
 
     def build_results() -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = []
@@ -753,6 +772,9 @@ def find_mixes(video_id: str, progress_cb: Callable[[dict[str, Any]], None] | No
     for entry in candidates:
         seen_ids.add(str(entry.get("id")))
     analyze_group(candidates, "Analysiere Kandidaten", 20, 78)
+    seed = seed_future.result()
+    if not seed.get("analysis"):
+        raise engine.EngineError("Dein Song konnte nicht analysiert werden.")
     results = build_results()
 
     if len(results) < 4:
@@ -828,6 +850,23 @@ def build_playlist(
     count = max(2, min(PLAYLIST_MAX, count))
 
     emit("Analysiere deinen Song (BPM und Tonart) …", 4)
+    # Fetch YouTube's mix lists in the background so they overlap with the audio
+    # analysis instead of adding their wait time to every step.
+    related_futures: dict[str, Future[list[dict[str, Any]]]] = {}
+
+    def start_related(expand_id: str) -> None:
+        if expand_id not in related_futures:
+            related_futures[expand_id] = _PREFETCH_POOL.submit(_related_entries, expand_id, 25)
+
+    def get_related(expand_id: str) -> list[dict[str, Any]]:
+        start_related(expand_id)
+        try:
+            return related_futures[expand_id].result()
+        except Exception as exc:
+            log.warning("Mix playlist failed for %s: %s", expand_id, exc)
+            return []
+
+    start_related(video_id)
     seed = analyze_video(video_id)
     if not seed.get("analysis"):
         raise engine.EngineError("Dein Song konnte nicht analysiert werden.")
@@ -863,7 +902,7 @@ def build_playlist(
         base = 8 + ((len(items) - 1) / max(1, count - 1)) * 84
         span = max(2.0, (84 / max(1, count - 1)) * 0.9)
         processed = 0
-        with ThreadPoolExecutor(max_workers=3) as worker_pool:
+        with ThreadPoolExecutor(max_workers=ANALYSIS_WORKERS, thread_name_prefix="aura-playlist") as worker_pool:
             futures = {worker_pool.submit(analyze_video, cand_id): cand_id for cand_id in fresh}
             for future in as_completed(futures):
                 processed += 1
@@ -890,7 +929,7 @@ def build_playlist(
                     continue
                 expanded.add(expand_id)
                 emit(f"Analysiere Anschluss-Songs für Lied {len(items)} …", round(8 + ((len(items) - 1) / max(1, count - 1)) * 84))
-                new_records = expand(_related_entries(expand_id, limit=25), expand_id)
+                new_records = expand(get_related(expand_id), expand_id)
                 checked += len(new_records)
                 for record in new_records:
                     pool.append(record)
@@ -919,6 +958,9 @@ def build_playlist(
         if record["id"] not in expanded:
             # Expand the latest song first so the chain can keep moving.
             queue.insert(0, record["id"])
+        # Prefetch the mix lists that the next steps will need.
+        for queued_id in queue[:3]:
+            start_related(queued_id)
         emit(f"Playlist: {len(items)}/{count} Lieder", round(8 + ((len(items) - 1) / max(1, count - 1)) * 84))
 
     emit("Fertig", 100)

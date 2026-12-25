@@ -649,7 +649,7 @@ def friendly_error(exc: Any) -> str:
         return "Dieses Video ist altersbeschränkt und ohne Anmeldung nicht verfügbar."
     if "private video" in low:
         return "Dieses Video ist privat und nicht verfügbar."
-    if any(key in low for key in ("video unavailable", "not available", "has been removed", "account associated", "terminated")):
+    if any(key in low for key in ("video unavailable", "video is unavailable", "not available", "has been removed", "account associated", "terminated")):
         return "Dieses Video ist nicht verfügbar. Bitte wähle einen anderen Treffer."
     if "copyright" in low or "blocked it" in low or "not available in your country" in low:
         return "Dieses Video ist in deiner Region gesperrt."
