@@ -515,6 +515,7 @@ def _run_playlist_download(job_id: str, video_ids: list[str], fmt_key: str, kbps
         packed: list[tuple[Path, str]] = []
         m3u_lines = ["#EXTM3U"]
         used_names: set[str] = set()
+        num_width = max(2, len(str(total)))
         _update_playlist_dl_job(job_id, status="running", stage="Playlist-Download wird vorbereitet …", progress=1, count=total)
         for index, video_id in enumerate(video_ids):
             base = index / total
@@ -538,7 +539,8 @@ def _run_playlist_download(job_id: str, video_ids: list[str], fmt_key: str, kbps
             )
             result = engine.download_track(video_id, fmt_key, kbps, progress_cb=hook)
             source = Path(result["file_path"])
-            arcname = str(result.get("file_name") or source.name)
+            raw_name = str(result.get("file_name") or source.name)
+            arcname = f"{index + 1:0{num_width}d} - {raw_name}"
             if arcname in used_names:
                 stem, dot, ext = arcname.rpartition(".")
                 arcname = f"{stem} ({index + 1}).{ext}" if dot else f"{arcname} ({index + 1})"
