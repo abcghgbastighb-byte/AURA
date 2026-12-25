@@ -36,14 +36,19 @@ Voraussetzungen: Python 3.10 oder neuer und eine Internetverbindung. FFmpeg komm
 ## Cookies (wenn YouTube blockiert)
 
 YouTube verlangt manchmal einen Login-Nachweis („Sign in to confirm you're not a bot“).
-AURA nutzt dann automatisch die Cookies deines Browsers:
+AURA nutzt dann automatisch deine YouTube-Cookies aus Firefox:
 
-1. Öffne YouTube im Browser (Firefox, Chrome, Edge, Brave, Vivaldi oder Opera) und melde dich an.
-2. Starte AURA neu. Die App findet das Browser-Profil selbst.
+1. Öffne youtube.com in Firefox und melde dich an.
+2. Versuche es in AURA noch einmal. Ein Neustart ist nicht nötig.
 
-Alternativ kannst du eine `cookies.txt` (Netscape-Format) in den Projektordner neben `app.py` legen.
-Mit `AURA_COOKIES_FROM_BROWSER=firefox` (oder `chrome`, `edge`, …) wählst du den Browser fest,
-mit `AURA_COOKIES=/pfad/zu/cookies.txt` eine eigene Datei.
+AURA liest die Firefox-Cookies erst, wenn dort youtube.com-Cookies vorhanden sind.
+Die Cookies von Chrome, Edge, Brave, Vivaldi und Opera kann AURA nicht lesen:
+Diese Browser sperren die Cookie-Datei und verschlüsseln sie auf aktuellen Windows-Versionen.
+
+Wenn du Chrome oder Edge nutzt: Exportiere die YouTube-Cookies mit einer Browser-Erweiterung
+als `cookies.txt` (Netscape-Format) und lege die Datei in den Projektordner neben `app.py`.
+Mit `AURA_COOKIES_FROM_BROWSER=firefox` wählst du Firefox fest,
+mit `AURA_COOKIES=/pfad/zu/cookies.txt` eine Datei an anderer Stelle.
 
 ## Wo landen die Dateien?
 

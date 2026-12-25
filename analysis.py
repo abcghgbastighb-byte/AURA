@@ -448,7 +448,7 @@ def _download_for_analysis(video_id: str) -> tuple[dict[str, Any], Path, Path]:
     """Download the best audio source of a video. Returns (info, file path, work dir)."""
     workdir = Path(tempfile.mkdtemp(prefix=f"aura_an_{video_id}_", dir=str(engine.WORK_DIR)))
     opts = {
-        **engine.YDL_BASE,
+        **engine.ydl_base(),
         "skip_download": False,
         "format": "bestaudio[ext=webm]/bestaudio",
         "outtmpl": str(workdir / "source.%(ext)s"),
@@ -622,7 +622,7 @@ def _mix_score(seed: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any
 def _related_entries(video_id: str, limit: int = 25) -> list[dict[str, Any]]:
     """Fetch YouTube's auto-generated mix ("similar songs") for a video."""
     opts = {
-        **engine.YDL_BASE,
+        **engine.ydl_base(),
         "noplaylist": False,
         "skip_download": True,
         "extract_flat": "in_playlist",

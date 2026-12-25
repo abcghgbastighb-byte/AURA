@@ -11,6 +11,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -18,6 +19,7 @@ import time
 import unicodedata
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import closing
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable
@@ -53,8 +55,70 @@ def _find_js_runtimes() -> dict[str, dict[str, str]]:
 JS_RUNTIMES = _find_js_runtimes()
 
 
+def _firefox_profiles() -> list[Path]:
+    """List Firefox profiles with the active install profile first."""
+    root = Path(os.environ.get("APPDATA", "")) / "Mozilla/Firefox"
+    ordered: list[Path] = []
+    for ini_name in ("installs.ini", "profiles.ini"):
+        try:
+            text = (root / ini_name).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for value in re.findall(r"^\s*(?:Default|Path)\s*=\s*(Profiles/[^\r\n]+?)\s*$", text, re.MULTILINE):
+            path = root / value
+            if path not in ordered:
+                ordered.append(path)
+    profiles_dir = root / "Profiles"
+    if profiles_dir.is_dir():
+        try:
+            found = sorted(profiles_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:
+            found = []
+        for path in found:
+            if path.is_dir() and path not in ordered:
+                ordered.append(path)
+    return ordered
+
+
+def _has_youtube_cookies(db: Path) -> bool:
+    """Check a Firefox cookie database for youtube.com entries."""
+    try:
+        uri = f"file:{db.as_posix()}?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as con:
+            row = con.execute("SELECT 1 FROM moz_cookies WHERE host LIKE '%youtube.com' LIMIT 1").fetchone()
+        return row is not None
+    except Exception:
+        return False
+
+
+def _chromium_cookie_dbs() -> list[Path]:
+    """Find cookie databases of Chrome, Edge, Brave, Vivaldi and Opera."""
+    local = Path(os.environ.get("LOCALAPPDATA", ""))
+    appdata = Path(os.environ.get("APPDATA", ""))
+    bases = [
+        local / "Google/Chrome/User Data",
+        local / "Microsoft/Edge/User Data",
+        local / "BraveSoftware/Brave-Browser/User Data",
+        local / "Vivaldi/User Data",
+        appdata / "Opera Software/Opera Stable",
+    ]
+    found: list[Path] = []
+    for base in bases:
+        for pattern in ("*/Network/Cookies", "*/Cookies", "Network/Cookies", "Cookies"):
+            for path in base.glob(pattern):
+                if path.is_file() and path not in found:
+                    found.append(path)
+    return found
+
+
 def _find_cookies() -> dict[str, Any]:
-    """Find YouTube cookies: a cookies.txt file, an env setting, or a local browser profile."""
+    """Find YouTube cookies that yt-dlp can read.
+
+    Order: a cookies.txt file, the browser set in AURA_COOKIES_FROM_BROWSER,
+    then Firefox if its profile contains youtube.com cookies. Chromium browsers
+    are skipped: Chrome, Edge and others lock their cookie database while running
+    and encrypt it with a key that yt-dlp cannot read on current Windows versions.
+    """
     env_file = os.environ.get("AURA_COOKIES", "").strip()
     files = ([env_file] if env_file else []) + [str(BASE_DIR / "cookies.txt")]
     for candidate in files:
@@ -68,20 +132,10 @@ def _find_cookies() -> dict[str, Any]:
         if parts:
             return {"cookiesfrombrowser": parts, "label": parts[0].capitalize()}
 
-    appdata = Path(os.environ.get("APPDATA", ""))
-    local = Path(os.environ.get("LOCALAPPDATA", ""))
-    # Firefox first: it is the most reliable source on Windows.
-    candidates = [
-        ("firefox", appdata / "Mozilla/Firefox/profiles.ini"),
-        ("chrome", local / "Google/Chrome/User Data/Default/Cookies"),
-        ("edge", local / "Microsoft/Edge/User Data/Default/Cookies"),
-        ("brave", local / "BraveSoftware/Brave-Browser/User Data/Default/Cookies"),
-        ("vivaldi", local / "Vivaldi/User Data/Default/Cookies"),
-        ("opera", appdata / "Opera Software/Opera Stable/Cookies"),
-    ]
-    for browser, marker in candidates:
-        if marker.exists():
-            return {"cookiesfrombrowser": (browser,), "label": browser.capitalize()}
+    for profile in _firefox_profiles():
+        db = profile / "cookies.sqlite"
+        if db.is_file() and _has_youtube_cookies(db):
+            return {"cookiesfrombrowser": ("firefox",), "label": "Firefox"}
     return {}
 
 
@@ -99,10 +153,23 @@ YDL_BASE: dict[str, Any] = {
 }
 if JS_RUNTIMES:
     YDL_BASE["js_runtimes"] = JS_RUNTIMES
-if "cookiefile" in COOKIES:
-    YDL_BASE["cookiefile"] = COOKIES["cookiefile"]
-elif "cookiesfrombrowser" in COOKIES:
-    YDL_BASE["cookiesfrombrowser"] = COOKIES["cookiesfrombrowser"]
+
+
+def _cookie_opts() -> dict[str, Any]:
+    """Return the current cookie options for yt-dlp and refresh COOKIES."""
+    global COOKIES
+    cookies = _find_cookies()
+    COOKIES = cookies
+    if "cookiefile" in cookies:
+        return {"cookiefile": cookies["cookiefile"]}
+    if "cookiesfrombrowser" in cookies:
+        return {"cookiesfrombrowser": cookies["cookiesfrombrowser"]}
+    return {}
+
+
+def ydl_base() -> dict[str, Any]:
+    """Base yt-dlp options including the current cookie source."""
+    return {**YDL_BASE, **_cookie_opts()}
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -558,11 +625,26 @@ def youtube_id_from_input(text: str) -> str | None:
     return None
 
 
+def _cookie_error_message() -> str:
+    if COOKIES.get("cookiefile"):
+        return "YouTube blockiert die Anfrage. Die cookies.txt ist wahrscheinlich abgelaufen. Exportiere die Cookies neu und versuche es dann noch einmal."
+    if COOKIES.get("cookiesfrombrowser"):
+        label = str(COOKIES.get("label") or "Browser")
+        return f"YouTube blockiert die Anfrage. Öffne youtube.com in {label}, melde dich an und versuche es dann noch einmal."
+    if _chromium_cookie_dbs():
+        return "YouTube blockiert die Anfrage. Öffne youtube.com in Firefox, melde dich dort an und versuche es dann noch einmal. Die Cookies von Chrome oder Edge kann AURA nicht lesen."
+    return "YouTube blockiert die Anfrage. Öffne youtube.com in Firefox, melde dich an und versuche es dann noch einmal."
+
+
 def friendly_error(exc: Any) -> str:
     message = str(exc or "")
     low = message.lower()
-    if "sign in to confirm" in low or "not a bot" in low or "cookies" in low and "youtube" in low:
-        return "YouTube blockiert die Anfrage. Öffne YouTube im Browser (Firefox, Chrome oder Edge), melde dich an und versuche es dann noch einmal."
+    if "could not copy" in low and "cookie" in low:
+        return "AURA kann die Cookies des Browsers nicht lesen, weil der Browser die Datei sperrt. Schließe den Browser vollständig und versuche es erneut."
+    if "failed to decrypt" in low or "dpapi" in low:
+        return "AURA kann die Cookies des Browsers nicht entschlüsseln. Melde dich in Firefox bei YouTube an oder nutze eine cookies.txt."
+    if "sign in to confirm" in low or "not a bot" in low or ("cookies" in low and "youtube" in low):
+        return _cookie_error_message()
     if "age" in low and ("restrict" in low or "confirm" in low or "sign in" in low):
         return "Dieses Video ist altersbeschränkt und ohne Anmeldung nicht verfügbar."
     if "private video" in low:
@@ -591,7 +673,7 @@ _INFO_TTL = 900.0
 
 def _extract_watch_info(video_id: str) -> dict[str, Any]:
     url = f"https://www.youtube.com/watch?v={video_id}"
-    with yt_dlp.YoutubeDL({**YDL_BASE, "skip_download": True}) as ydl:
+    with yt_dlp.YoutubeDL({**ydl_base(), "skip_download": True}) as ydl:
         info = ydl.extract_info(url, download=False)
     if not isinstance(info, dict):
         raise EngineError("Die Videoinformationen konnten nicht gelesen werden.")
@@ -645,7 +727,7 @@ def get_stream_target(video_id: str, refresh: bool = False) -> dict[str, Any]:
             if item and now - item[0] < _STREAM_TTL:
                 return {"url": item[1], "headers": dict(item[2]), "ext": item[3]}
     watch_url = f"https://www.youtube.com/watch?v={video_id}"
-    opts = {**YDL_BASE, "skip_download": True, "format": "bestaudio[ext=webm]/bestaudio"}
+    opts = {**ydl_base(), "skip_download": True, "format": "bestaudio[ext=webm]/bestaudio"}
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(watch_url, download=False)
@@ -697,7 +779,7 @@ def _enrich_candidate(candidate: dict[str, Any]) -> dict[str, Any]:
 
 def _search_flat(query: str, limit: int) -> list[dict[str, Any]]:
     opts = {
-        **YDL_BASE,
+        **ydl_base(),
         "skip_download": True,
         "extract_flat": "in_playlist",
         "playlistend": limit,
@@ -940,7 +1022,7 @@ def download_track(
                 })
 
         ydl_opts = {
-            **YDL_BASE,
+            **ydl_base(),
             "skip_download": False,
             "format": "bestaudio[ext=webm]/bestaudio",
             "outtmpl": str(workdir / "source.%(ext)s"),
@@ -1125,6 +1207,7 @@ def download_track(
 
 
 def engine_status() -> dict[str, Any]:
+    _cookie_opts()
     ffmpeg_ok = bool(shutil.which(FFMPEG) or Path(FFMPEG).exists())
     return {
         "yt_dlp": getattr(yt_dlp.version, "__version__", "unbekannt"),
