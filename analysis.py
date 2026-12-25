@@ -677,6 +677,24 @@ def _pick_mix_candidates(entries: list[dict[str, Any]], seed_id: str, limit: int
     return picked
 
 
+def _fallback_entries(seed: dict[str, Any], limit: int = 25) -> list[dict[str, Any]]:
+    """Extra candidates when YouTube's mix list has too few fitting songs.
+
+    Fast songs (around drum & bass tempo) often get a mix list with mainly
+    slower tracks. In that case, search for songs in that tempo range directly.
+    """
+    bpm = (seed.get("analysis") or {}).get("bpm")
+    if not isinstance(bpm, (int, float)) or not 160 <= float(bpm) <= 190:
+        return []
+    entries: list[dict[str, Any]] = []
+    for query in ("dnb song", "drum and bass song", "ukf drum and bass"):
+        try:
+            entries.extend(engine._search_flat(query, limit))
+        except Exception as exc:
+            log.warning("Tempo fallback search %r failed: %s", query, exc)
+    return entries
+
+
 def find_mixes(video_id: str, progress_cb: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """Find tracks that mix well with the given song: harmonic key, close tempo, same genre."""
     def emit(stage: str, progress: float) -> None:
@@ -700,37 +718,58 @@ def find_mixes(video_id: str, progress_cb: Callable[[dict[str, Any]], None] | No
     if not candidates:
         return {"seed": seed, "results": [], "message": "Keine ähnlichen Songs gefunden."}
 
-    total = len(candidates)
     analysed: list[dict[str, Any]] = []
-    done = 0
-    emit(f"Analysiere {total} Kandidaten …", 20)
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        futures = {pool.submit(analyze_video, str(entry["id"])): entry for entry in candidates}
-        for future in as_completed(futures):
-            entry = futures[future]
-            done += 1
-            try:
-                record = future.result()
-            except Exception as exc:
-                log.info("Mix candidate %s failed: %s", entry.get("id"), exc)
-                record = None
-            if record:
-                analysed.append(record)
-            emit(f"Analysiere Kandidaten … {done}/{total}", 20 + (done / total) * 75)
 
-    results: list[dict[str, Any]] = []
-    for record in analysed:
-        mix = _mix_score(seed, record)
-        if not mix:
-            continue
-        item = {**record, "mix": mix}
-        item.pop("analysis", None)
-        item["bpm"] = record["analysis"]["bpm"]
-        item["key"] = record["analysis"]["key"]
-        results.append(item)
-    results.sort(key=lambda item: (item["mix"]["score"], -item["mix"]["tempo_diff"]), reverse=True)
+    def analyze_group(group: list[dict[str, Any]], stage: str, start: float, end: float) -> None:
+        total = len(group)
+        done = 0
+        emit(f"{stage} … 0/{total}", start)
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = {pool.submit(analyze_video, str(entry["id"])): entry for entry in group}
+            for future in as_completed(futures):
+                entry = futures[future]
+                done += 1
+                try:
+                    analysed.append(future.result())
+                except Exception as exc:
+                    log.info("Mix candidate %s failed: %s", entry.get("id"), exc)
+                emit(f"{stage} … {done}/{total}", start + (done / total) * (end - start))
+
+    def build_results() -> list[dict[str, Any]]:
+        found: list[dict[str, Any]] = []
+        for record in analysed:
+            mix = _mix_score(seed, record)
+            if not mix:
+                continue
+            item = {**record, "mix": mix}
+            item.pop("analysis", None)
+            item["bpm"] = record["analysis"]["bpm"]
+            item["key"] = record["analysis"]["key"]
+            found.append(item)
+        found.sort(key=lambda item: (item["mix"]["score"], -item["mix"]["tempo_diff"]), reverse=True)
+        return found
+
+    seen_ids: set[str] = {video_id}
+    for entry in candidates:
+        seen_ids.add(str(entry.get("id")))
+    analyze_group(candidates, "Analysiere Kandidaten", 20, 78)
+    results = build_results()
+
+    if len(results) < 4:
+        # YouTube's mix list has too few fitting songs for some seeds.
+        extra = [
+            entry for entry in _pick_mix_candidates(_fallback_entries(seed), video_id, limit=25)
+            if str(entry.get("id")) not in seen_ids
+        ]
+        if extra:
+            for entry in extra:
+                seen_ids.add(str(entry.get("id")))
+            emit("Suche weitere Songs im passenden Tempo …", 78)
+            analyze_group(extra, "Analysiere weitere Kandidaten", 78, 99)
+            results = build_results()
+
     emit("Fertig", 100)
-    return {"seed": seed, "results": results[:6], "checked": total}
+    return {"seed": seed, "results": results[:6], "checked": len(seen_ids) - 1}
 
 
 # ---------------------------------------------------------------------------
@@ -803,10 +842,14 @@ def build_playlist(
     checked = 0
     stalls = 0
 
-    def expand(expand_id: str, budget: int = 12) -> list[dict[str, Any]]:
-        entries = _related_entries(expand_id, limit=25)
+    def expand(
+        entries: list[dict[str, Any]],
+        exclude_id: str,
+        budget: int = 12,
+        pick_limit: int = 16,
+    ) -> list[dict[str, Any]]:
         fresh: list[str] = []
-        for entry in _pick_mix_candidates(entries, expand_id, limit=16):
+        for entry in _pick_mix_candidates(entries, exclude_id, limit=pick_limit):
             cand_id = str(entry.get("id") or "")
             if cand_id in seen:
                 continue
@@ -834,6 +877,7 @@ def build_playlist(
                 )
         return found
 
+    fallback_done = False
     while len(items) < count:
         last = records[-1]
         # Prefer songs in the same genre family as the start song. Only if no such
@@ -846,13 +890,23 @@ def build_playlist(
                     continue
                 expanded.add(expand_id)
                 emit(f"Analysiere Anschluss-Songs für Lied {len(items)} …", round(8 + ((len(items) - 1) / max(1, count - 1)) * 84))
-                new_records = expand(expand_id)
+                new_records = expand(_related_entries(expand_id, limit=25), expand_id)
                 checked += len(new_records)
                 for record in new_records:
                     pool.append(record)
                 stalls += 1
                 if stalls > 50:
                     break
+                continue
+            if not fallback_done:
+                # YouTube's mix list has too few fitting songs for some seeds
+                # (e.g. fast drum & bass tracks). Search by tempo instead.
+                fallback_done = True
+                emit("Suche weitere Songs im passenden Tempo …", round(8 + ((len(items) - 1) / max(1, count - 1)) * 84))
+                new_records = expand(_fallback_entries(seed), video_id, budget=25, pick_limit=25)
+                checked += len(new_records)
+                for record in new_records:
+                    pool.append(record)
                 continue
             pick = _best_next(last, pool, anchor_family, strict_genre=False)
             if pick is None:
