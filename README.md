@@ -18,6 +18,14 @@ Dann `http://127.0.0.1:5000` im Browser öffnen.
 
 Voraussetzungen: Python 3.10 oder neuer und eine Internetverbindung. FFmpeg kommt automatisch mit (über `imageio-ffmpeg`).
 
+**Docker / Server:**
+
+```bash
+docker compose up -d --build
+```
+
+Dann `http://<server-ip>:5077` im Browser öffnen. Der Container nutzt Gunicorn (1 Worker, 16 Threads), bringt Node für YouTube und FFmpeg mit und speichert Downloads im Volume `aura_downloads`. Liegt eine `cookies.txt` neben `docker-compose.yml`, liest AURA sie automatisch.
+
 ## Funktionen
 
 - Suche nach Titel, Künstler oder direktem YouTube-Link

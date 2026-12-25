@@ -1,0 +1,13 @@
+.git/
+.gitignore
+.cloud-attachments/
+__pycache__/
+*.pyc
+.venv/
+downloads/
+cookies.txt
+Dockerfile
+docker-compose.yml
+.dockerignore
+"AURA starten.bat"
+README.md
