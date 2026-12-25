@@ -620,9 +620,13 @@ def _mix_score(seed: dict[str, Any], candidate: dict[str, Any]) -> dict[str, Any
 
 
 def _related_entries(video_id: str, limit: int = 25) -> list[dict[str, Any]]:
-    """Fetch YouTube's auto-generated mix ("similar songs") for a video."""
+    """Fetch YouTube's auto-generated mix ("similar songs") for a video.
+
+    No cookies here on purpose: when signed in, YouTube returns a different,
+    personalised mix with far fewer fitting songs.
+    """
     opts = {
-        **engine.ydl_base(),
+        **engine.YDL_BASE,
         "noplaylist": False,
         "skip_download": True,
         "extract_flat": "in_playlist",
