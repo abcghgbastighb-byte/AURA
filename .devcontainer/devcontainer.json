@@ -1,0 +1,19 @@
+{
+  "name": "AURA",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {}
+  },
+  "forwardPorts": [5000],
+  "portsAttributes": {
+    "5000": {
+      "label": "AURA",
+      "onAutoForward": "openBrowserOnce"
+    }
+  },
+  "remoteEnv": {
+    "AURA_OPEN_BROWSER": "0"
+  },
+  "postCreateCommand": "python -m pip install -r requirements.txt",
+  "postStartCommand": "pkill -f 'python app.py' >/dev/null 2>&1 || true; nohup python app.py > /tmp/aura.log 2>&1 &"
+}

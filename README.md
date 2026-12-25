@@ -26,6 +26,8 @@ docker compose up -d --build
 
 Dann `http://<server-ip>:5077` im Browser öffnen. Der Container nutzt Gunicorn (1 Worker, 16 Threads), bringt Node für YouTube und FFmpeg mit und speichert Downloads im Volume `aura_downloads`. Liegt eine `cookies.txt` neben `docker-compose.yml`, liest AURA sie automatisch.
 
+**GitHub Codespace:** Auf GitHub im Repo **Code → Codespaces → Create codespace on main** wählen. Die Abhängigkeiten werden automatisch installiert und AURA startet auf Port 5000; der Browser öffnet die App von selbst. Fehlt YouTube der Login, `cookies.txt` in den Projektordner im Codespace legen und neu starten.
+
 ## Funktionen
 
 - Suche nach Titel, Künstler oder direktem YouTube-Link
