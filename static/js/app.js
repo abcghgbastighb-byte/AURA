@@ -597,7 +597,7 @@
     if (!key) return "–";
     const name = key.name ? String(key.name) : "";
     const tonic = KEY_NAMES[key.tonic] || key.tonic || "";
-    const mode = key.mode === "minor" ? "Moll" : key.mode === "major" ? "Dur" : "";
+    const mode = (key.mode === "minor" || key.mode === "moll") ? "Moll" : (key.mode === "major" || key.mode === "dur") ? "Dur" : "";
     const plain = name || [tonic, mode].filter(Boolean).join(" ");
     return plain || "–";
   }
@@ -657,7 +657,7 @@
           <div class="dj-stat">
             <span class="dj-stat__label">Genre</span>
             <b class="dj-stat__value dj-stat__value--sm">${escapeHtml(genre)}</b>
-            <span class="dj-stat__hint">aus Titel und Tags geschätzt</span>
+            <span class="dj-stat__hint">über die iTunes-Suche</span>
           </div>
         </div>
       `;
