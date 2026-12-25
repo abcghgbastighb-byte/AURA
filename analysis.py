@@ -584,10 +584,16 @@ def find_mixes(video_id: str, progress_cb: Callable[[dict[str, Any]], None] | No
 # Playlist: a chain of tracks where every step mixes well with the one before
 # ---------------------------------------------------------------------------
 
-def _best_next(last: dict[str, Any], pool: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+def _best_next(
+    last: dict[str, Any],
+    pool: list[dict[str, Any]],
+    skip_artists: set[str] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
     best: tuple[dict[str, Any], dict[str, Any]] | None = None
     best_key: tuple[int, float] | None = None
     for record in pool:
+        if skip_artists and _artist_key(record) in skip_artists:
+            continue
         mix = _mix_score(last, record)
         if not mix:
             continue
@@ -596,6 +602,10 @@ def _best_next(last: dict[str, Any], pool: list[dict[str, Any]]) -> tuple[dict[s
             best_key = key
             best = (record, mix)
     return best
+
+
+def _artist_key(record: dict[str, Any]) -> str:
+    return str(record.get("artist") or record.get("channel") or "").strip().casefold()
 
 
 def build_playlist(
@@ -631,6 +641,7 @@ def build_playlist(
 
     items: list[dict[str, Any]] = [_public_track(seed)]
     records: list[dict[str, Any]] = [seed]
+    used_artists: set[str] = {_artist_key(seed)}
     pool: list[dict[str, Any]] = []
     seen: set[str] = {video_id}
     queue: list[str] = [video_id]
@@ -671,7 +682,7 @@ def build_playlist(
 
     while len(items) < count:
         last = records[-1]
-        pick = _best_next(last, pool)
+        pick = _best_next(last, pool, used_artists)
         if pick is None:
             if not queue:
                 break
@@ -693,6 +704,7 @@ def build_playlist(
         record, mix = pick
         pool.remove(record)
         records.append(record)
+        used_artists.add(_artist_key(record))
         items.append(_public_track(record, mix))
         if record["id"] not in expanded:
             # Expand the latest song first so the chain can keep moving.
